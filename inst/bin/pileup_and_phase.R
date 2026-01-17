@@ -137,14 +137,14 @@ for (sample in samples) {
 
 ## pileup
 
-cmds = c()
+cmds = vector("list", n_samples)  # Pre-allocate list for performance
 
 if (bulk) {
 
     for (i in 1:n_samples) {
 
-        bam_file = glue('{outdir}/pileup/{sample}/bam_path.tsv')
-        sample_file = glue('{outdir}/pileup/{sample}/sample.tsv')
+        bam_file = glue('{outdir}/pileup/{samples[i]}/bam_path.tsv')
+        sample_file = glue('{outdir}/pileup/{samples[i]}/sample.tsv')
 
         fwrite(list(bams[i]), bam_file)
         fwrite(list(samples[i]), sample_file)
@@ -162,7 +162,7 @@ if (bulk) {
             '--cellTAG None',
             .sep = ' ')
 
-        cmds = c(cmds, cmd)
+        cmds[[i]] = cmd
 
     }
 
@@ -181,7 +181,7 @@ if (bulk) {
             '--cellTAG None',
             .sep = ' ')
 
-    cmds = c(cmd)
+    cmds = list(cmd)
 
 } else {
     
@@ -200,11 +200,14 @@ if (bulk) {
             '--cellTAG {cellTAG}',
             .sep = ' ')
 
-        cmds = c(cmds, cmd)
+        cmds[[i]] = cmd
 
     }
 
 }
+
+# Remove NULL entries from list (in case smartseq branch was taken)
+cmds = Filter(Negate(is.null), cmds)
 
 log_progress('Running pileup')
 

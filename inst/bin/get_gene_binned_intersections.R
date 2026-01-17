@@ -78,10 +78,11 @@ bin_gr = readRDS(binGR)
 log_progress(paste0("Loaded ", length(bin_gr), " genomic bins"))
 
 log_progress("Finding overlaps between genes and bins...")
-merged = mergeByOverlaps(gtf_gr, bin_gr)
-merged = as.data.frame(merged)
+# Note: mergeByOverlaps was computed but never used - commented out for performance
+# merged = mergeByOverlaps(gtf_gr, bin_gr)
+# merged = as.data.frame(merged)
 # duplicated genes are 12,133! that's a large number.
-#merged[merged$gene %in% merged$gene[duplicated(merged$gene)], ]
+# merged[merged$gene %in% merged$gene[duplicated(merged$gene)], ]
 
 # get which gene belongs to which binned group
 

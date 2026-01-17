@@ -71,20 +71,25 @@ select_barcodes <- function(count_mat, barcodesKeep) {
   }
 
   count_colnames <- colnames(count_mat)
-  matched_cols <- character(0)
-
-  for (bc in barcodes) {
+  
+  # Pre-allocate list for performance (avoid growing vectors in loop)
+  matched_list <- vector("list", length(barcodes))
+  
+  for (i in seq_along(barcodes)) {
+    bc <- barcodes[[i]]
     if (bc %in% count_colnames) {
-      matched_cols <- c(matched_cols, bc)
+      matched_list[[i]] <- bc
     } else {
       suffix_match <- grep(paste0("_", bc, "$"), count_colnames, value = TRUE)
       if (length(suffix_match) > 0) {
-        matched_cols <- c(matched_cols, suffix_match)
+        matched_list[[i]] <- suffix_match
       } else {
         warning(paste0("Barcode '", bc, "' not found in count matrix"))
       }
     }
   }
+  
+  matched_cols <- unlist(matched_list)
 
   if (length(matched_cols) == 0) {
     stop("No matching barcodes found in the count matrix. Check that barcode format matches count matrix column names.")
@@ -115,8 +120,9 @@ gene2bin <- function(cnt, gene_binmap_file) {
   # load gene to bin mapping
   log_progress(paste0("Loading gene-to-bin mapping from: ", gene_binmap_file))
   gene_binmap <- read.csv(gene_binmap_file)
-  print(head(gene_binmap))
-  print(head(rownames(cnt)))
+  # Debug prints commented out for production
+  # print(head(gene_binmap))
+  # print(head(rownames(cnt)))
   
   # filter the mapping to include only genes in the count matrix
   gene_binmap <- gene_binmap %>% 
@@ -124,7 +130,7 @@ gene2bin <- function(cnt, gene_binmap_file) {
     mutate(bingrp = forcats::fct_drop(bingrp))
   
   # ensure count matrix is in dgCMatrix format and keep only genes in the mapping
-  if (class(cnt) != "dgCMatrix") {
+  if (!inherits(cnt, "dgCMatrix")) {
     cnt <- as(cnt, "dgCMatrix")
   }
   cnt <- cnt[gene_binmap$gene_name, ]

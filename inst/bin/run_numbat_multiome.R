@@ -51,7 +51,9 @@ if (inherits(gr_bins, "GRanges")) {
   tryCatch({
     if (!identical(colnames(gr_bins), colnames(numbat::gtf_hg38))) {
       stop(paste0("Supplied GTF column names do not match the expected Numbat GTF format in file: ", args$gtf))
-    }}, 
+    }
+    gtf <- gr_bins
+  }, 
     error = \(e){
       stop(sprintf("GTF validation error for file '%s': %s", args$gtf, e$message))
   })
@@ -120,9 +122,10 @@ if(!is.null(args$parL)){
 
 covs <- alleleCov %>% filter(cell %in% df_allele$cell) %>% pull(snp_idN)
 numbatPars$ncores <- min(numbatPars$ncores,13)
-if(mean(covs)>150){
-  df_allele <-  df_allele%>%sample_frac(frac)
-}
+# Note: subsampling disabled (frac=1 means 100% of data)
+# if(mean(covs)>150){
+#   df_allele <- df_allele %>% sample_frac(frac)
+# }
 
 #==== Parameter change ====
 if (is.null(args$ref)) {
