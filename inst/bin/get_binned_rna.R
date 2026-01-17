@@ -14,6 +14,12 @@ suppressPackageStartupMessages({
 })
 options(stringsAsFactors = FALSE)
 
+# Helper function for timestamped progress messages
+log_progress <- function(msg) {
+  timestamp <- format(Sys.time(), "[%Y-%m-%d %H:%M:%S]")
+  cat(paste0(timestamp, " ", msg, "\n"))
+}
+
 run_as_script <- sys.nframe() == 0
 args <- NULL
 
@@ -47,18 +53,21 @@ if (run_as_script) {
 #'   `barcodesKeep` is `NULL`, all barcodes in `count_mat` are returned.
 select_barcodes <- function(count_mat, barcodesKeep) {
   if (is.null(barcodesKeep)) {
-    message("No barcodesKeep provided; keeping all cells in rnaCountsFile")
+    log_progress("No barcodesKeep provided; keeping all cells in rnaCountsFile")
     return(colnames(count_mat))
   }
 
   if (is.character(barcodesKeep)) {
-    message("barcodesKeep provided as file path; reading barcodes via data.table::fread")
+    if (!file.exists(barcodesKeep)) {
+      stop(paste0("Barcode file not found: ", barcodesKeep))
+    }
+    log_progress(paste0("Reading barcodes from file: ", barcodesKeep))
     barcodes <- as.list(data.table::fread(barcodesKeep)[[1]])
   } else if (inherits(barcodesKeep, "data.frame")) {
-    message("barcodesKeep provided as data.frame; using first column as barcodes")
+    log_progress("barcodesKeep provided as data.frame; using first column as barcodes")
     barcodes <- as.list(barcodesKeep[[1]])
   } else {
-    stop("barcodesKeep must be NULL, a character path, or a data.frame")
+    stop("barcodesKeep must be NULL, a file path, or a data.frame")
   }
 
   count_colnames <- colnames(count_mat)
@@ -72,16 +81,16 @@ select_barcodes <- function(count_mat, barcodesKeep) {
       if (length(suffix_match) > 0) {
         matched_cols <- c(matched_cols, suffix_match)
       } else {
-        warning(paste("Barcode", bc, "not found in count matrix"))
+        warning(paste0("Barcode '", bc, "' not found in count matrix"))
       }
     }
   }
 
   if (length(matched_cols) == 0) {
-    stop("No matching barcodes found in the count matrix")
+    stop("No matching barcodes found in the count matrix. Check that barcode format matches count matrix column names.")
   }
 
-  message(paste("Found", length(matched_cols), "matching cells out of", length(barcodes), "requested"))
+  log_progress(paste0("Found ", length(matched_cols), " matching cells out of ", length(barcodes), " requested"))
   unique(matched_cols)
 }
 
@@ -94,13 +103,17 @@ select_barcodes <- function(count_mat, barcodesKeep) {
 #' @return Sparse matrix (`dgCMatrix`) of bin-by-cell counts.
 gene2bin <- function(cnt, gene_binmap_file) {
   if (missing(gene_binmap_file) || is.null(gene_binmap_file)) {
-    stop("gene_binmap_file must be provided")
+    stop("gene_binmap_file must be provided (use --geneBinMapCSVFile)")
+  }
+  if (!file.exists(gene_binmap_file)) {
+    stop(paste0("Gene bin map file not found: ", gene_binmap_file))
   }
   # Load presto package for efficient sparse matrix operations
   if (!requireNamespace("presto", quietly = TRUE)) {
-    stop("Package 'presto' is needed for this function to work. Please install it.")
+    stop("Package 'presto' is required but not installed. Install with: install.packages('presto')")
   }
   # load gene to bin mapping
+  log_progress(paste0("Loading gene-to-bin mapping from: ", gene_binmap_file))
   gene_binmap <- read.csv(gene_binmap_file)
   print(head(gene_binmap))
   print(head(rownames(cnt)))
@@ -155,17 +168,19 @@ gene2bin <- function(cnt, gene_binmap_file) {
 #'
 #' @return Count matrix or Seurat object extracted from `filepath`.
 read_rna_counts <- function(filepath){
+	if (!file.exists(filepath)) {
+		stop(paste0("RNA counts file not found: ", filepath))
+	}
 	# use tools to get the file extension
 	ext = tolower(tools::file_ext(filepath))
 	if (ext == 'rds'){
-		message('RDS file detected')
+		log_progress(paste0("Reading RDS file: ", filepath))
 		return(readRDS(filepath))
 	} else if (ext == 'h5') {
-		message("Handling HDF5 file with Seurat's Read10X_h5...\n")
+		log_progress(paste0("Reading HDF5 file with Seurat's Read10X_h5: ", filepath))
 		return(Read10X_h5(filepath))
 	} else {
-		message('Unknown file type? Exiting')
-		stop()
+		stop(paste0("Unsupported file type '.", ext, "' for file: ", filepath, ". Expected .rds or .h5"))
 	}
 }
 
@@ -184,23 +199,23 @@ read_rna_counts <- function(filepath){
 #' @return Invisible `dgCMatrix` of binned counts when `save = FALSE`.
 sample_RNAbin <- function(rnaCountsFile, outFileName, gene_binmap_file, barcodesKeep = NULL, save = TRUE) {
   if (missing(rnaCountsFile) || is.null(rnaCountsFile)) {
-    stop("rnaCountsFile must be provided")
+    stop("rnaCountsFile must be provided (use --rnaCountsFile)")
   }
   if (missing(outFileName) || is.null(outFileName)) {
-    stop("outFileName must be provided")
+    stop("outFileName must be provided (use --outFile)")
   }
   if (missing(gene_binmap_file) || is.null(gene_binmap_file)) {
-    stop("gene_binmap_file must be provided")
+    stop("gene_binmap_file must be provided (use --geneBinMapCSVFile)")
   }
   # Load RNA counts file
-  message("Reading RNA counts file...")
+  log_progress("Reading RNA counts file...")
   counts_data = read_rna_counts(rnaCountsFile)
   # Check if the input is a Seurat object or a counts matrix
   if (inherits(counts_data, "Seurat")) {
-    message("Detected Seurat object, extracting RNA counts...")
+    log_progress("Detected Seurat object, extracting RNA counts...")
     count_mat <- counts_data@assays[[1]]@counts
   } else {
-    message("Using provided counts matrix directly...")
+    log_progress("Using provided counts matrix directly...")
     count_mat <- counts_data
   }
   
@@ -208,10 +223,11 @@ sample_RNAbin <- function(rnaCountsFile, outFileName, gene_binmap_file, barcodes
   selected_cols <- select_barcodes(count_mat, barcodesKeep)
   count_mat <- count_mat[, selected_cols, drop = FALSE]
   colnames(count_mat) <- selected_cols
+  log_progress("Converting gene counts to bin counts...")
   binned_cnts <- gene2bin(count_mat, gene_binmap_file)
   if (isTRUE(save)) {
 	  saveRDS(binned_cnts, outFileName)
-	  message("Binned counts saved to ", outFileName)
+	  log_progress(paste0("Binned counts saved to: ", outFileName))
   } else {
     return(binned_cnts)
   }
@@ -230,36 +246,41 @@ sample_RNAbin <- function(rnaCountsFile, outFileName, gene_binmap_file, barcodes
 #'   aggregated counts object.
 sample_RNAbin_reference <- function(rnaCountsFile, outFileName, gene_binmap_file, barcodesKeep, save = TRUE) {
     if (is.null(barcodesKeep)) {
-		stop("barcodesKeep is required when generateAggRef is TRUE; supply a file with 'cell' and 'group' columns")
+		stop("barcodesKeep is required when --generateAggRef is TRUE; supply a file with 'cell' and 'group' columns via --barcodesKeep")
 	}
     if (missing(rnaCountsFile) || is.null(rnaCountsFile)) {
-        stop("rnaCountsFile must be provided")
+        stop("rnaCountsFile must be provided (use --rnaCountsFile)")
     }
     if (missing(outFileName) || is.null(outFileName)) {
-        stop("outFileName must be provided")
+        stop("outFileName must be provided (use --outFile)")
     }
     if (missing(gene_binmap_file) || is.null(gene_binmap_file)) {
-        stop("gene_binmap_file must be provided")
+        stop("gene_binmap_file must be provided (use --geneBinMapCSVFile)")
     }
 
     if (is.character(barcodesKeep)) {
+        if (!file.exists(barcodesKeep)) {
+            stop(paste0("Barcode annotation file not found: ", barcodesKeep))
+        }
+        log_progress(paste0("Reading barcode annotations from: ", barcodesKeep))
 		CB_annot_df <- data.table::fread(barcodesKeep)
 	} else if (inherits(barcodesKeep, "data.frame")) {
 		CB_annot_df <- barcodesKeep
 	} else {
-		stop("barcodesKeep must be a path to a file or a data.frame with 'cell' and 'group' columns")
+		stop("barcodesKeep must be a file path or a data.frame with 'cell' and 'group' columns")
 	}
 
     # uses a barcodes cell x group matrix to then pseudobulk the counts 
     binned_cnts <- sample_RNAbin(rnaCountsFile, outFileName, gene_binmap_file, CB_annot_df, save = FALSE)
     #generate an aggregated matrix for numbat reference
+    log_progress("Generating aggregated reference counts...")
     agg_ref_counts <- numbat::aggregate_counts(as.matrix(binned_cnts), 
 					  CB_annot_df, 
 					  normalized = TRUE, 
 					  verbose = TRUE)
     if (isTRUE(save)) {
 	  saveRDS(agg_ref_counts, outFileName)
-	  message("Binned aggregated reference counts saved to ", outFileName)
+	  log_progress(paste0("Binned aggregated reference counts saved to: ", outFileName))
 	  return(invisible(agg_ref_counts))
     }
     agg_ref_counts
@@ -269,15 +290,19 @@ sample_RNAbin_reference <- function(rnaCountsFile, outFileName, gene_binmap_file
 # Main Execution
 #####################################################################
 if (run_as_script) {
+	log_progress("Starting binned RNA matrix generation")
 	if (isTRUE(args$generateAggRef)) {
+		log_progress("Mode: generating aggregated reference")
 		sample_RNAbin_reference(args$rnaCountsFile,
 		                      args$outFile,
 		                      args$geneBinMapCSVFile,
 		                      args$barcodesKeep)
 	} else {
+		log_progress("Mode: generating count matrix")
 		sample_RNAbin(args$rnaCountsFile,
 		             args$outFile,
 		             args$geneBinMapCSVFile,
 		             args$barcodesKeep)
 	}
+	log_progress("All done!")
 }

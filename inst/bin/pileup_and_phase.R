@@ -29,6 +29,14 @@ suppressPackageStartupMessages({
     library(numbat)
 })
 
+# Helper function for timestamped progress messages
+log_progress <- function(msg) {
+    timestamp <- format(Sys.time(), "[%Y-%m-%d %H:%M:%S]")
+    cat(glue("{timestamp} {msg}\n\n"))
+}
+
+log_progress('Starting pileup and phasing pipeline')
+
 for (arg in names(args)) {
   message(paste0(arg, ": ", args[[arg]]))
 }
@@ -94,29 +102,29 @@ message(paste0('Using genome version: ', genome))
 ## check if files exist
 for (bam in bams) {
     if (!file.exists(bam)) {
-        stop('BAM file not found')
+        stop(glue('BAM file not found: {bam}'))
     }
 }
 
 if (!file.exists(snpvcf)) {
-    stop('SNP VCF not found')
+    stop(glue('SNP VCF file not found: {snpvcf}'))
 }
 
 
 if (!is.null(barcodes)) {
     for (barcode in barcodes) {
         if (!file.exists(barcode)) {
-            stop('Barcode file not found')
+            stop(glue('Barcode file not found: {barcode}'))
         }
     }
 }
 
 if (!file.exists(gmap)) {
-    stop('Genetic map not found')
+    stop(glue('Genetic map file not found: {gmap}'))
 }
 
 if (!file.exists(paneldir)) {
-    stop('Phasing reference panel not found')
+    stop(glue('Phasing reference panel directory not found: {paneldir}'))
 }
 
 
@@ -198,7 +206,7 @@ if (bulk) {
 
 }
 
-cat('Running pileup\n')
+log_progress('Running pileup')
 
 script = glue('{outdir}/run_pileup.sh')
 
@@ -209,7 +217,7 @@ system(glue('chmod +x {script}'))
 system(glue('sh {script} 2>&1 | tee {outdir}/pileup.log'), intern = FALSE)
 
 ## VCF creation
-cat('Creating VCFs\n')
+log_progress('Creating VCFs')
 
 # read in the pileup VCF
 vcfs = lapply(samples, function(sample) {
@@ -222,10 +230,10 @@ vcfs = lapply(samples, function(sample) {
             }
             return(vcf)
         } else {
-            stop('Pileup VCF is empty')
+            stop(glue('Pileup VCF is empty: {vcf_file}'))
         }
     } else {
-        stop('Pileup VCF not found')
+        stop(glue('Pileup VCF not found: {vcf_file}'))
     }
 })
 
@@ -238,7 +246,7 @@ vcfs = lapply(vcfs, function(vcf){
 numbat:::genotype(label, samples, vcfs, glue('{outdir}/phasing'), chr_prefix = TRUE)
 
 ## phasing
-cat('Running phasing\n')
+log_progress('Running phasing')
 eagle_cmd = function(chr) {
     paste(eagle, 
         glue('--numThreads {ncores}'), 
@@ -261,11 +269,11 @@ tryCatch({
     system2(script, stdout = glue("{outdir}/phasing.log"))
 },
 warning = function(w){
-    stop('Phasing failed')
+    stop(glue('Phasing failed. Check log file for details: {outdir}/phasing.log'))
 })
 
 ## Generate allele count dataframe
-cat('Generating allele count dataframes\n')
+log_progress('Generating allele count dataframes')
 
 if (genome == 'hg19') {
     gtf = gtf_hg19
@@ -292,7 +300,7 @@ for (sample in samples) {
                     rename(CHROM = `#CHROM`) %>%   
                     mutate(CHROM = str_remove(CHROM, 'chr'))
             } else {
-                stop('Phased VCF not found')
+                stop(glue('Phased VCF not found: {vcf_file}'))
             }
         }) %>%
         Reduce(rbind, .) %>%
@@ -327,4 +335,4 @@ for (sample in samples) {
     
 }
 
-cat('All done!\n')
+log_progress('All done!')
