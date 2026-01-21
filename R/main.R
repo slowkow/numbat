@@ -275,7 +275,6 @@ run_numbat = function(
 
     clones = purrr::keep(subtrees, function(x) x$sample %in% 1:init_k)
 
-    normal_cells = c()
     segs_consensus_old = data.frame()
 
     ######## Begin iterations ########
@@ -562,9 +561,9 @@ run_numbat = function(
         clone_post = get_clone_post(gtree, exp_post, allele_post)
         fwrite(clone_post, glue('{out_dir}/clone_post_{i}.tsv'), sep = '\t')
 
-        normal_cells = clone_post %>% filter(p_cnv < 0.5) %>% pull(cell)
+        n_normal_cells = clone_post %>% filter(p_cnv < 0.5) %>% nrow()
 
-        log_message(glue('Found {length(normal_cells)} normal cells..'), verbose = verbose)
+        log_message(glue('Found {n_normal_cells} normal cells..'), verbose = verbose)
 
         if (plot) {
 
@@ -1087,8 +1086,8 @@ get_clone_post = function(gtree, exp_post, allele_post) {
         ) %>%
         mutate(
             clone_opt = clone[which.max(p)],
-            GT_opt = GT[clone_opt],
-            p_opt = p[which.max(p)]
+            GT_opt = GT[which.max(p)],
+            p_opt = max(p)
         ) %>%
         as.data.table() %>%
         data.table::dcast(cell + clone_opt + GT_opt + p_opt ~ clone, value.var = c('p', 'p_x', 'p_y')) %>%
@@ -1262,7 +1261,11 @@ get_exp_sc = function(segs_consensus, count_mat, gtf, segs_loh = NULL) {
         ) %>%
         distinct(gene, `.keep_all` = TRUE) 
 
-    exp_sc = count_mat %>%
+    # Subset to genes that will match in the join before converting to dense matrix
+    # This avoids creating a huge dense matrix when only a subset of genes are needed
+    genes_keep = intersect(rownames(count_mat), gene_seg$gene)
+    
+    exp_sc = count_mat[genes_keep, , drop = FALSE] %>%
         as.matrix() %>%
         as.data.frame() %>%
         tibble::rownames_to_column('gene') %>% 
