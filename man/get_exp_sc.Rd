@@ -2,7 +2,7 @@
 % Please edit documentation in R/main.R
 \name{get_exp_sc}
 \alias{get_exp_sc}
-\title{get the single cell expression dataframe}
+\title{get the single cell expression data (sparse-aware version)}
 \usage{
 get_exp_sc(segs_consensus, count_mat, gtf, segs_loh = NULL)
 }
@@ -12,11 +12,13 @@ get_exp_sc(segs_consensus, count_mat, gtf, segs_loh = NULL)
 \item{count_mat}{dgCMatrix gene expression count matrix}
 
 \item{gtf}{dataframe Transcript gtf}
+
+\item{segs_loh}{dataframe Segments with clonal LOH (optional)}
 }
 \value{
-dataframe single cell expression counts annotated with segments
+list with 'counts' (sparse matrix) and 'metadata' (data frame)
 }
 \description{
-get the single cell expression dataframe
+get the single cell expression data (sparse-aware version)
 }
 \keyword{internal}

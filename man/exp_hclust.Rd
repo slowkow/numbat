@@ -10,6 +10,7 @@ exp_hclust(
   gtf,
   sc_refs = NULL,
   window = 101,
+  chunk_size = 2000,
   ncores = 1,
   verbose = TRUE
 )
@@ -24,6 +25,8 @@ exp_hclust(
 \item{sc_refs}{named list Reference choices for single cells}
 
 \item{window}{integer Sliding window size}
+
+\item{chunk_size}{integer Number of cells per chunk for memory-efficient processing}
 
 \item{ncores}{integer Number of cores}
 

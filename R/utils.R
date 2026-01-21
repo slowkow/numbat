@@ -128,6 +128,84 @@ smooth_expression = function(count_mat, lambdas_ref, gtf, window = 101, verbose 
 }
 
 
+#' Chunked smooth expression to reduce peak memory
+#' 
+#' This is a memory-efficient version of smooth_expression that processes
+#' cells in chunks to avoid creating large intermediate dense matrices.
+#' 
+#' @param count_mat dgCMatrix Gene expression counts
+#' @param lambdas_ref named numeric vector A reference expression profile
+#' @param gtf dataframe Transcript gtf
+#' @param window integer Sliding window size for smoothing
+#' @param chunk_size integer Number of cells to process per chunk
+#' @param verbose logical Verbosity
+#' @return matrix Smoothed expression values
+#' @keywords internal
+smooth_expression_chunked = function(count_mat, lambdas_ref, gtf, window = 101, 
+                                      chunk_size = 2000, verbose = FALSE) {
+    
+    # Ensure lambdas_ref is a named vector (not a matrix)
+    if (is.matrix(lambdas_ref)) {
+        lambdas_ref = setNames(rowMeans(lambdas_ref), rownames(lambdas_ref))
+    }
+    
+    mut_expressed = filter_genes(count_mat, lambdas_ref, gtf, verbose = verbose)
+    count_mat = count_mat[mut_expressed, , drop = FALSE]
+    lambdas_ref = lambdas_ref[mut_expressed]
+    
+    n_cells = ncol(count_mat)
+    n_chunks = ceiling(n_cells / chunk_size)
+    
+    if (verbose && n_chunks > 1) {
+        log_message(glue('Processing {n_cells} cells in {n_chunks} chunks'))
+    }
+    
+    # Process cells in chunks to limit peak memory
+    results = lapply(seq_len(n_chunks), function(i) {
+        start_idx = (i - 1) * chunk_size + 1
+        end_idx = min(i * chunk_size, n_cells)
+        
+        if (verbose && n_chunks > 1) {
+            log_message(glue('Processing chunk {i}/{n_chunks} (cells {start_idx}-{end_idx})'))
+        }
+        
+        # Extract chunk (still sparse)
+        chunk = count_mat[, start_idx:end_idx, drop = FALSE]
+        
+        # Scale within chunk (operates on sparse matrix internals)
+        col_sums = Matrix::colSums(chunk)
+        # Avoid division by zero
+        col_sums[col_sums == 0] = 1
+        chunk@x <- chunk@x / rep.int(col_sums, diff(chunk@p))
+        
+        # Convert chunk to dense and process
+        exp_mat_chunk = as.matrix(chunk)
+        exp_mat_norm = log2(exp_mat_chunk * 1e6 + 1) - log2(lambdas_ref * 1e6 + 1)
+        
+        # Capping
+        cap = 3
+        exp_mat_norm[exp_mat_norm > cap] = cap
+        exp_mat_norm[exp_mat_norm < -cap] = -cap
+        
+        # Center by cell
+        col_means = colMeans(exp_mat_norm, na.rm = TRUE)
+        exp_mat_norm = sweep(exp_mat_norm, 2, col_means, "-")
+        
+        # Smooth
+        exp_mat_smooth = caTools::runmean(exp_mat_norm, k = window, align = "center")
+        
+        return(exp_mat_smooth)
+    })
+    
+    # Combine results
+    exp_mat_smooth = do.call(cbind, results)
+    rownames(exp_mat_smooth) = mut_expressed
+    colnames(exp_mat_smooth) = colnames(count_mat)
+    
+    return(exp_mat_smooth)
+}
+
+
 #' filter for mutually expressed genes
 #' @param count_mat dgCMatrix Gene expression counts
 #' @param lambdas_ref named numeric vector A reference expression profile

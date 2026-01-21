@@ -690,10 +690,12 @@ subtrees_equal = function(subtrees_1, subtrees_2) {
 #' @param gtf dataframe Transcript GTF
 #' @param sc_refs named list Reference choices for single cells
 #' @param window integer Sliding window size
+#' @param chunk_size integer Number of cells per chunk for memory-efficient processing
 #' @param ncores integer Number of cores
 #' @param verbose logical Verbosity
 #' @keywords internal 
-exp_hclust = function(count_mat, lambdas_ref, gtf, sc_refs = NULL, window = 101, ncores = 1, verbose = TRUE) {
+exp_hclust = function(count_mat, lambdas_ref, gtf, sc_refs = NULL, window = 101, 
+                      chunk_size = 2000, ncores = 1, verbose = TRUE) {
 
     count_mat = check_matrix(count_mat)
     
@@ -703,11 +705,13 @@ exp_hclust = function(count_mat, lambdas_ref, gtf, sc_refs = NULL, window = 101,
 
     lambdas_bar = get_lambdas_bar(lambdas_ref, sc_refs, verbose = FALSE)
 
-    gexp_roll_wide = smooth_expression(
+    # Use chunked version for memory efficiency
+    gexp_roll_wide = smooth_expression_chunked(
         count_mat,
         lambdas_bar,
         gtf,
         window = window,
+        chunk_size = chunk_size,
         verbose = verbose
     ) %>% t
 
@@ -1228,11 +1232,12 @@ get_exp_likelihoods = function(exp_counts, diploid_chroms = NULL, use_loh = FALS
     return(res)
 }
 
-#' get the single cell expression dataframe
+#' get the single cell expression data (sparse-aware version)
 #' @param segs_consensus dataframe Consensus segments
 #' @param count_mat dgCMatrix gene expression count matrix
 #' @param gtf dataframe Transcript gtf
-#' @return dataframe single cell expression counts annotated with segments
+#' @param segs_loh dataframe Segments with clonal LOH (optional)
+#' @return list with 'counts' (sparse matrix) and 'metadata' (data frame)
 #' @keywords internal
 get_exp_sc = function(segs_consensus, count_mat, gtf, segs_loh = NULL) {
 
@@ -1261,18 +1266,22 @@ get_exp_sc = function(segs_consensus, count_mat, gtf, segs_loh = NULL) {
         ) %>%
         distinct(gene, `.keep_all` = TRUE) 
 
-    # Subset to genes that will match in the join before converting to dense matrix
-    # This avoids creating a huge dense matrix when only a subset of genes are needed
+    # Subset to genes present in count_mat
     genes_keep = intersect(rownames(count_mat), gene_seg$gene)
     
-    exp_sc = count_mat[genes_keep, , drop = FALSE] %>%
-        as.matrix() %>%
-        as.data.frame() %>%
-        tibble::rownames_to_column('gene') %>% 
-        inner_join(
-            gene_seg %>% select(CHROM, gene, seg = seg_cons, seg_start, seg_end, gene_start, cnv_state),
-            by = "gene"
-        ) %>%
+    # Keep matrix SPARSE - just subset rows (no dense conversion!)
+    count_mat_subset = count_mat[genes_keep, , drop = FALSE]
+    
+    # Create metadata separately (this is small, ~n_genes rows)
+    gene_metadata = gene_seg %>% 
+        filter(gene %in% genes_keep) %>%
+        select(CHROM, gene, seg = seg_cons, seg_start, seg_end, gene_start, cnv_state)
+    
+    # Ensure metadata is in same order as matrix rows
+    gene_metadata = gene_metadata[match(rownames(count_mat_subset), gene_metadata$gene), ]
+    
+    # Arrange by genomic position and add indices
+    gene_metadata = gene_metadata %>%
         arrange(CHROM, gene_start) %>%
         mutate(gene_index = 1:n()) %>%
         group_by(seg) %>%
@@ -1282,10 +1291,35 @@ get_exp_sc = function(segs_consensus, count_mat, gtf, segs_loh = NULL) {
             n_genes = n()
         ) %>%
         ungroup()
-
-    exp_sc = exclude_loh(exp_sc, segs_loh)
-
-    return(exp_sc)
+    
+    # Handle LOH regions (on metadata only)
+    if (is.null(segs_loh)) {
+        gene_metadata = gene_metadata %>% mutate(loh = FALSE)
+    } else {
+        log_message('Excluding clonal LOH regions .. ')
+        genes_loh_overlaps = GenomicRanges::findOverlaps(
+            gene_metadata %>% {GenomicRanges::GRanges(
+                seqnames = .$CHROM,
+                IRanges::IRanges(start = .$gene_start, end = .$gene_start)
+            )}, 
+            segs_loh %>% {GenomicRanges::GRanges(
+                seqnames = .$CHROM,
+                IRanges::IRanges(start = .$seg_start, end = .$seg_end)
+            )}
+        )
+        genes_loh = S4Vectors::queryHits(genes_loh_overlaps)
+        
+        gene_metadata = gene_metadata %>% 
+            mutate(loh = row_number() %in% genes_loh)
+    }
+    
+    # Reorder count matrix to match metadata order
+    count_mat_subset = count_mat_subset[gene_metadata$gene, , drop = FALSE]
+    
+    return(list(
+        counts = count_mat_subset,
+        metadata = gene_metadata
+    ))
 }
 
 # exclude genes in clonal LOH regions
@@ -1332,10 +1366,13 @@ exclude_loh = function(exp_sc, segs_loh = NULL) {
 #' @keywords internal
 get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = NULL, diploid_chroms = NULL, use_loh = NULL, segs_loh = NULL, ncores = 30, verbose = TRUE, debug = FALSE) {
 
+    # Get sparse expression data (returns list with 'counts' and 'metadata')
     exp_sc = get_exp_sc(segs_consensus, count_mat, gtf, segs_loh)
 
+    # Determine use_loh setting (access metadata from the list)
     if (is.null(use_loh)) {
-        if (mean(exp_sc$cnv_state == 'neu' & (!exp_sc$loh)) < 0.05) {
+        metadata = exp_sc$metadata
+        if (mean(metadata$cnv_state == 'neu' & (!metadata$loh)) < 0.05) {
             use_loh = TRUE
             log_message('less than 5% genes are in neutral region - including LOH in baseline')
         } else {
@@ -1350,6 +1387,9 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
     }
 
     cells = names(sc_refs)
+    
+    # Pre-compute cell totals for normalization (efficient on sparse matrix)
+    cell_totals = Matrix::colSums(exp_sc$counts)
 
     results = mclapply(
         cells,
@@ -1358,15 +1398,20 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
    
             ref = sc_refs[cell]
 
-            exp_sc = exp_sc[,c('gene', 'seg', 'CHROM', 'cnv_state', 'loh', 'seg_start', 'seg_end', cell)] %>%
-                rename(Y_obs = ncol(.))
-
-            exp_sc %>%
+            # Extract this cell's counts efficiently from sparse matrix
+            cell_counts = exp_sc$counts[, cell, drop = TRUE]
+            cell_total = cell_totals[cell]
+            
+            # Combine with metadata
+            exp_sc_cell = exp_sc$metadata %>%
                 mutate(
+                    Y_obs = as.numeric(cell_counts),
                     lambda_ref = lambdas_ref[, ref][gene],
-                    lambda_obs = Y_obs/sum(Y_obs),
-                    logFC = log2(lambda_obs/lambda_ref)
-                ) %>%
+                    lambda_obs = Y_obs / cell_total,
+                    logFC = log2(lambda_obs / lambda_ref)
+                )
+
+            exp_sc_cell %>%
                 get_exp_likelihoods(
                     use_loh = use_loh,
                     diploid_chroms = diploid_chroms
