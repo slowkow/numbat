@@ -219,8 +219,10 @@ Parameters:
         }
     }
 
+    log_message('Choosing reference profiles for each cell ...', verbose = verbose)
     sc_refs = choose_ref_cor(count_mat, lambdas_ref, gtf)
     saveRDS(sc_refs, glue('{out_dir}/sc_refs.rds'))
+    log_message(glue('Reference profiles assigned for {length(sc_refs)} cells'), verbose = verbose)
 
     if (random_init) {
 
@@ -257,6 +259,7 @@ Parameters:
 
         hc = clust$hc
 
+        log_message(glue('Writing {out_dir}/gexp_roll_wide.tsv.gz ...'), verbose = verbose)
         fwrite(
             as.data.frame(clust$gexp_roll_wide) %>% tibble::rownames_to_column('cell'),
             glue('{out_dir}/gexp_roll_wide.tsv.gz'),
@@ -268,9 +271,10 @@ Parameters:
 
         # extract cell groupings
         subtrees = get_nodes_celltree(hc, cutree(hc, k = init_k))
+        log_message(glue('Initial clustering: {init_k} groups'), verbose = verbose)
 
         if (plot) {
-
+            log_message(glue('Generating {out_dir}/exp_roll_clust.png ...'), verbose = verbose)
             p = plot_exp_roll(
                 gexp_roll_wide = clust$gexp_roll_wide,
                 hc = hc,
@@ -297,6 +301,8 @@ Parameters:
 
         subtrees = purrr::keep(subtrees, function(x) x$size > min_cells)
 
+        log_message(glue('Creating pseudobulk profiles for {length(subtrees)} groups ...'), verbose = verbose)
+        start_time <- Sys.time()
         bulk_subtrees = make_group_bulks(
                 groups = subtrees,
                 count_mat = count_mat,
@@ -307,6 +313,8 @@ Parameters:
                 nu = nu,
                 segs_loh = segs_loh,
                 ncores = ncores)
+        elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+        log_message(glue('Pseudobulk profiles created in {elapsed} seconds'), verbose = verbose)
 
         # diagnostics
         if (i == 1) {
@@ -316,6 +324,8 @@ Parameters:
 
         if (is.null(segs_consensus_fix)) {
 
+            log_message('Running HMM inference on pseudobulks ...', verbose = verbose)
+            start_time <- Sys.time()
             bulk_subtrees = bulk_subtrees %>%
                 run_group_hmms(
                     t = t,
@@ -327,10 +337,13 @@ Parameters:
                     diploid_chroms = diploid_chroms,
                     ncores = ncores,
                     verbose = verbose)
+            elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+            log_message(glue('HMM inference completed in {elapsed} seconds'), verbose = verbose)
 
             fwrite(bulk_subtrees, glue('{out_dir}/bulk_subtrees_{i}.tsv.gz'), sep = '\t')
             
             if (plot) {
+                log_message(glue('Generating {out_dir}/bulk_subtrees_{i}.png ...'), verbose = verbose)
                 p = plot_bulks(bulk_subtrees, min_LLR = min_LLR, use_pos = TRUE, genome = genome, min_depth = plot_min_depth)
                 ggsave(
                     glue('{out_dir}/bulk_subtrees_{i}.png'), p, 
@@ -339,6 +352,7 @@ Parameters:
             }
 
             # define consensus CNVs
+            log_message('Finding consensus CNV segments ...', verbose = verbose)
             segs_consensus = bulk_subtrees %>% 
                 get_segs_consensus(min_LLR = min_LLR, min_overlap = min_overlap, retest = TRUE)
             
@@ -350,6 +364,8 @@ Parameters:
             }
 
             # retest all segments on subtrees
+            log_message('Retesting CNV segments on all pseudobulks ...', verbose = verbose)
+            start_time <- Sys.time()
             bulk_subtrees = retest_bulks(
                     bulk_subtrees,
                     segs_consensus, 
@@ -358,6 +374,8 @@ Parameters:
                     min_LLR = min_LLR,
                     ncores = ncores
                 )
+            elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+            log_message(glue('Retesting completed in {elapsed} seconds'), verbose = verbose)
 
             fwrite(bulk_subtrees, glue('{out_dir}/bulk_subtrees_retest_{i}.tsv.gz'), sep = '\t')
             
@@ -526,8 +544,13 @@ Parameters:
         )
 
         # contruct initial tree
+        log_message(glue('Computing pairwise distances for {nrow(P)} cells ({ncol(P)} segments) ...'), verbose = verbose)
+        start_time <- Sys.time()
         dist_mat = parallelDist::parDist(rbind(P, 'outgroup' = 0), threads = ncores)
+        elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+        log_message(glue('Distance matrix computed in {elapsed} seconds'), verbose = verbose)
 
+        log_message('Building UPGMA tree ...', verbose = verbose)
         treeUPGMA = upgma(dist_mat) %>%
             ape::root(outgroup = 'outgroup') %>%
             ape::drop.tip('outgroup') %>%
@@ -540,6 +563,7 @@ Parameters:
 
         # note that dist_mat gets modified by NJ
         if(!skip_nj){
+            log_message('Building NJ tree ...', verbose = verbose)
             treeNJ = ape::nj(dist_mat) %>%
                 ape::root(outgroup = 'outgroup') %>%
                 ape::drop.tip('outgroup') %>%
@@ -560,7 +584,11 @@ Parameters:
         log_mem()
 
         # maximum likelihood tree search with NNI
+        log_message(glue('Running NNI tree optimization (max {max_nni} moves, {ncores_nni} cores) ...'), verbose = verbose)
+        start_time <- Sys.time()
         tree_list = perform_nni(tree_init, P, ncores = ncores_nni, eps = eps, max_iter = max_nni)
+        elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+        log_message(glue('NNI optimization completed in {elapsed} seconds ({length(tree_list)} iterations)'), verbose = verbose)
         saveRDS(tree_list, glue('{out_dir}/tree_list_{i}.rds'))
         treeML = tree_list[[length(tree_list)]]
         saveRDS(treeML, glue('{out_dir}/treeML_{i}.rds'))
@@ -727,15 +755,22 @@ exp_hclust = function(count_mat, lambdas_ref, gtf, sc_refs = NULL, window = 101,
         verbose = verbose
     ) %>% t
 
+    log_message(glue('Computing pairwise distances for {nrow(gexp_roll_wide)} cells x {ncol(gexp_roll_wide)} segments ...'), verbose = verbose)
+    start_time <- Sys.time()
     dist_mat = parallelDist::parDist(gexp_roll_wide, threads = ncores)
+    elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+    log_message(glue('Distance matrix computed in {elapsed} seconds'), verbose = verbose)
 
     if (sum(is.na(dist_mat)) > 0) {
         log_warn('NAs in distance matrix, filling with 0s. Consider filtering out cells with low coverage.')
         dist_mat[is.na(dist_mat)] = 0
     }
 
-    log_message('running hclust...')
+    log_message('Running hierarchical clustering (ward.D2) ...', verbose = verbose)
+    start_time <- Sys.time()
     hc = hclust(dist_mat, method = "ward.D2")
+    elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+    log_message(glue('Clustering completed in {elapsed} seconds'), verbose = verbose)
 
     return(list('gexp_roll_wide' = gexp_roll_wide, 'hc' = hc))
 }
@@ -1403,6 +1438,9 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
     # Pre-compute cell totals for normalization (efficient on sparse matrix)
     cell_totals = Matrix::colSums(exp_sc$counts)
 
+    log_message(glue('Computing expression posteriors for {length(cells)} cells ({ncores} cores) ...'), verbose = verbose)
+    start_time <- Sys.time()
+    
     results = mclapply(
         cells,
         mc.cores = ncores,
@@ -1433,6 +1471,8 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
         }
     )
 
+    elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+    
     bad = sapply(results, inherits, what = "try-error")
 
     if (any(bad)) {
@@ -1440,7 +1480,7 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
         log_warn(results[bad][1])
         log_warn(cells[bad][1])
     } else {
-        log_message('All cells succeeded')
+        log_message(glue('Expression posteriors computed in {elapsed} seconds'), verbose = verbose)
     }
     
     exp_post = results[!bad] %>%

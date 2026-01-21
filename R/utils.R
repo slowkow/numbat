@@ -202,6 +202,10 @@ smooth_expression_chunked = function(count_mat, lambdas_ref, gtf, window = 101,
     rownames(exp_mat_smooth) = mut_expressed
     colnames(exp_mat_smooth) = colnames(count_mat)
     
+    if (verbose && n_chunks > 1) {
+        log_message(glue('Smoothed expression matrix: {nrow(exp_mat_smooth)} genes x {ncol(exp_mat_smooth)} cells'))
+    }
+    
     return(exp_mat_smooth)
 }
 
