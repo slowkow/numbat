@@ -179,6 +179,12 @@ run_numbat = function(
 
     log_mem()
 
+    # Prevent threading conflicts that can cause segfaults on macOS
+    # The Accelerate framework's internal threading can conflict with R's parallel operations
+    if (Sys.info()["sysname"] == "Darwin") {
+        Sys.setenv(VECLIB_MAXIMUM_THREADS = "1")
+    }
+    
     RhpcBLASctl::blas_set_num_threads(1)
     RhpcBLASctl::omp_set_num_threads(1)
     data.table::setDTthreads(1)
