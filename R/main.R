@@ -139,43 +139,49 @@ run_numbat = function(
     }
 
     ######### Log parameters #########
-    log_message(paste('\n',
-        glue('numbat version: ', as.character(utils::packageVersion("numbat"))),
-        glue('scistreer version: ', as.character(utils::packageVersion("scistreer"))),
-        glue('hahmmr version: ', as.character(utils::packageVersion("hahmmr"))),
-        'Running under parameters:',
-        glue('t = {t}'), 
-        glue('alpha = {alpha}'),
-        glue('gamma = {gamma}'),
-        glue('min_cells = {min_cells}'), 
-        glue('init_k = {init_k}'),
-        glue('max_cost = {max_cost}'),
-        glue('n_cut = {n_cut}'),
-        glue('max_iter = {max_iter}'),
-        glue('max_nni = {max_nni}'),
-        glue('min_depth = {min_depth}'),
-        glue('plot_min_depth = {plot_min_depth}'),
-        glue('use_loh = {ifelse(is.null(use_loh), "auto", use_loh)}'),
-        glue('segs_loh = {ifelse(is.null(segs_loh), "None", "Given")}'),
-        glue('call_clonal_loh = {call_clonal_loh}'),
-        glue('segs_consensus_fix = {ifelse(is.null(segs_consensus_fix), "None", "Given")}'),
-        glue('multi_allelic = {multi_allelic}'),
-        glue('min_LLR = {min_LLR}'),
-        glue('min_overlap = {min_overlap}'),
-        glue('max_entropy = {max_entropy}'),
-        glue('skip_nj = {skip_nj}'),
-        glue('diploid_chroms = {ifelse(is.null(diploid_chroms), "None", "Given")}'),
-        glue('ncores = {ncores}'),
-        glue('ncores_nni = {ncores_nni}'),
-        glue('common_diploid = {common_diploid}'),
-        glue('tau = {tau}'),
-        glue('check_convergence = {check_convergence}'),
-        glue('plot = {plot}'),
-        glue('genome = {genome}'),
-        'Input metrics:',
-        glue('{ncol(count_mat)} cells'),
-        sep = "\n"
-    ), verbose = verbose)
+    log_message(glue('
+numbat {as.character(utils::packageVersion("numbat"))} | scistreer {as.character(utils::packageVersion("scistreer"))} | hahmmr {as.character(utils::packageVersion("hahmmr"))}
+
+Input: {ncol(count_mat)} cells, genome = {genome}
+
+Parameters:
+
+  HMM & CNV detection
+    t = {t} (HMM transition probability)
+    gamma = {gamma} (dispersion for Beta-Binomial allele model)
+    alpha = {alpha} (significance level for diploid detection)
+    min_LLR = {min_LLR} (minimum log-likelihood ratio to call CNV)
+    max_entropy = {max_entropy} (entropy threshold to filter CNVs)
+    min_genes = {min_genes} (minimum genes per segment)
+    min_overlap = {min_overlap} (minimum CNV overlap for merging)
+    use_loh = {ifelse(is.null(use_loh), "auto", use_loh)} (include LOH in expression baseline)
+    multi_allelic = {multi_allelic} (call multi-allelic CNVs)
+    segs_loh = {ifelse(is.null(segs_loh), "None", "Given")} (pre-defined clonal LOH segments)
+    segs_consensus_fix = {ifelse(is.null(segs_consensus_fix), "None", "Given")} (pre-defined consensus CNVs)
+    call_clonal_loh = {call_clonal_loh} (detect clonal LOH segments)
+    diploid_chroms = {ifelse(is.null(diploid_chroms), "None", "Given")} (known diploid chromosomes)
+    common_diploid = {common_diploid} (find common diploid regions across pseudobulks)
+
+  Phylogeny & clustering
+    init_k = {init_k} (initial clusters for pseudobulk HMM)
+    min_cells = {min_cells} (minimum cells per cluster)
+    max_iter = {max_iter} (EM iterations)
+    max_nni = {max_nni} (max NNI moves for tree optimization)
+    max_cost = {round(max_cost, 1)} (likelihood threshold to collapse branches)
+    n_cut = {n_cut} (number of phylogeny cuts to define subclones)
+    tau = {tau} (factor for max_cost as function of cell count)
+    skip_nj = {skip_nj} (skip neighbor-joining, use only UPGMA)
+    check_convergence = {check_convergence} (stop early if CNVs converge)
+
+  Allele data
+    min_depth = {min_depth} (minimum allele depth)
+    plot_min_depth = {plot_min_depth} (minimum depth for plotting)
+
+  Compute
+    ncores = {ncores} (cores for general parallelization)
+    ncores_nni = {ncores_nni} (cores for NNI tree search)
+    plot = {plot} (generate output plots)
+'), verbose = verbose)
 
     log_mem()
 
