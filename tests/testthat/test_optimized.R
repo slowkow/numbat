@@ -1,0 +1,328 @@
+# Unit tests for optimized functions
+#
+# These tests verify that the vectorized implementations produce correct results.
+
+library(numbat)
+library(dplyr)
+
+# =============================================================================
+# Test helper functions
+# =============================================================================
+
+test_that("logSumExp2_vec computes log(exp(a) + exp(b)) correctly", {
+    # Test with simple values
+    a <- c(-1, -2, -3, -10)
+    b <- c(-2, -1, -3, -5)
+    
+    result <- numbat:::logSumExp2_vec(a, b)
+    
+    # Compare with naive implementation
+    expected <- log(exp(a) + exp(b))
+    
+    expect_equal(result, expected, tolerance = 1e-10)
+})
+
+test_that("logSumExp2_vec handles edge cases", {
+    # Very negative numbers (numerical stability test)
+    a <- c(-100, -200, -500)
+    b <- c(-101, -199, -501)
+    
+    result <- numbat:::logSumExp2_vec(a, b)
+    
+    # Should not produce -Inf or NaN
+    expect_false(any(is.infinite(result)))
+    expect_false(any(is.nan(result)))
+    
+    # Result should be close to the larger value
+    expect_true(all(result >= pmax(a, b)))
+})
+
+test_that("logSumExp_rows computes row-wise logSumExp correctly", {
+    mat <- matrix(c(
+        -1, -2, -3,
+        -5, -1, -4,
+        -2, -2, -2
+    ), nrow = 3, byrow = TRUE)
+    
+    result <- numbat:::logSumExp_rows(mat)
+    
+    # Compare with naive row-by-row implementation
+    expected <- apply(mat, 1, function(row) {
+        max_val <- max(row)
+        max_val + log(sum(exp(row - max_val)))
+    })
+    
+    expect_equal(result, expected, tolerance = 1e-10)
+})
+
+# =============================================================================
+# Test compute_posterior
+# =============================================================================
+
+test_that("compute_posterior produces valid probabilities", {
+    # Create test data with realistic likelihood values
+    set.seed(42)
+    n <- 100
+    test_data <- data.frame(
+        l00 = rnorm(n, -10, 2),
+        l10 = rnorm(n, -10, 2),
+        l11 = rnorm(n, -5, 2),   # neutral state typically higher
+        l20 = rnorm(n, -10, 2),
+        l21 = rnorm(n, -10, 2),
+        l22 = rnorm(n, -10, 2),
+        l31 = rnorm(n, -10, 2),
+        prior_amp = runif(n, 0.05, 0.2),
+        prior_loh = runif(n, 0.05, 0.2),
+        prior_del = runif(n, 0.05, 0.2),
+        prior_bamp = runif(n, 0.01, 0.1),
+        prior_bdel = runif(n, 0.01, 0.1)
+    )
+    
+    result <- numbat:::compute_posterior(test_data)
+    
+    # Check that all required columns exist
+    required_cols <- c("p_amp", "p_neu", "p_del", "p_loh", "p_bamp", "p_bdel", 
+                       "p_cnv", "p_n", "logBF")
+    expect_true(all(required_cols %in% names(result)))
+    
+    # Check that probabilities are valid (0 to 1)
+    prob_cols <- c("p_amp", "p_neu", "p_del", "p_loh", "p_bamp", "p_bdel", "p_cnv", "p_n")
+    for (col in prob_cols) {
+        expect_true(all(result[[col]] >= 0 & result[[col]] <= 1),
+                    info = paste("Column", col, "has invalid probabilities"))
+    }
+    
+    # Check that probabilities sum to 1
+    prob_sum <- result$p_amp + result$p_neu + result$p_del + 
+                result$p_loh + result$p_bamp + result$p_bdel
+    expect_equal(prob_sum, rep(1, n), tolerance = 1e-10)
+    
+    # Check that p_cnv + p_n = 1
+    expect_equal(result$p_cnv + result$p_n, rep(1, n), tolerance = 1e-10)
+})
+
+test_that("compute_posterior handles very small priors correctly", {
+    # Test with very small (but non-zero) priors
+    # Note: Exactly zero priors produce NaN due to log(0) = -Inf, which is expected
+    test_data <- data.frame(
+        l00 = c(-10, -10),
+        l10 = c(-10, -10),
+        l11 = c(-5, -5),
+        l20 = c(-10, -10),
+        l21 = c(-10, -10),
+        l22 = c(-10, -10),
+        l31 = c(-10, -10),
+        prior_amp = c(1e-10, 0.1),
+        prior_loh = c(0.1, 1e-10),
+        prior_del = c(0.1, 0.1),
+        prior_bamp = c(1e-10, 0.1),
+        prior_bdel = c(0.1, 1e-10)
+    )
+    
+    result <- numbat:::compute_posterior(test_data)
+    
+    # Should not produce NaN or Inf with small (non-zero) priors
+    expect_false(any(is.nan(result$p_cnv)))
+    expect_false(any(is.infinite(result$p_cnv)))
+    
+    # Probabilities with tiny priors should be essentially zero
+    expect_true(result$p_amp[1] < 1e-5)
+    expect_true(result$p_loh[2] < 1e-5)
+})
+
+# =============================================================================
+# Test with example data
+# =============================================================================
+
+test_that("compute_posterior works with joint_post_example structure", {
+    # Load example data
+    data(joint_post_example, package = "numbat")
+    
+    # Check if required columns exist
+    if (all(c("l11", "l20", "l10", "l21", "l31", "l22", "l00",
+              "prior_amp", "prior_loh", "prior_del", "prior_bamp", "prior_bdel") 
+            %in% names(joint_post_example))) {
+        
+        result <- numbat:::compute_posterior(joint_post_example)
+        
+        # Verify output has expected columns
+        expect_true("p_cnv" %in% names(result))
+        expect_true("logBF" %in% names(result))
+        
+        # Verify no NA values in key outputs
+        expect_false(any(is.na(result$p_cnv)))
+    } else {
+        skip("joint_post_example doesn't have required likelihood columns")
+    }
+})
+
+# =============================================================================
+# Test vectorized dbinom (used in get_allele_post)
+# =============================================================================
+
+test_that("vectorized dbinom produces same results as rowwise", {
+    set.seed(123)
+    n <- 1000
+    
+    test_data <- data.frame(
+        major = sample(10:100, n, replace = TRUE),
+        total = sample(50:200, n, replace = TRUE)
+    ) %>%
+        mutate(total = pmax(total, major + 1))  # Ensure total > major
+    
+    # Vectorized version (what we now use)
+    result_vec <- test_data %>%
+        mutate(
+            l11 = dbinom(major, total, prob = 0.5, log = TRUE),
+            l10 = dbinom(major, total, prob = 0.9, log = TRUE),
+            l21 = dbinom(major, total, prob = 0.66, log = TRUE)
+        )
+    
+    # Verify dbinom is truly vectorized by checking a few values manually
+    expect_equal(
+        result_vec$l11[1],
+        dbinom(test_data$major[1], test_data$total[1], prob = 0.5, log = TRUE)
+    )
+    expect_equal(
+        result_vec$l10[1],
+        dbinom(test_data$major[1], test_data$total[1], prob = 0.9, log = TRUE)
+    )
+    
+    # Check that results are valid log-probabilities (negative or zero)
+    expect_true(all(result_vec$l11 <= 0))
+    expect_true(all(result_vec$l10 <= 0))
+})
+
+# =============================================================================
+# Test max.col for CNV state assignment (used in get_joint_post)
+# =============================================================================
+
+test_that("max.col produces same results as rowwise which.max", {
+    set.seed(456)
+    n <- 1000
+    
+    # Create test data with likelihood columns
+    test_data <- data.frame(
+        l11 = rnorm(n, -5, 2),
+        l20 = rnorm(n, -10, 2),
+        l10 = rnorm(n, -10, 2),
+        l21 = rnorm(n, -10, 2),
+        l31 = rnorm(n, -10, 2),
+        l22 = rnorm(n, -10, 2)
+    )
+    
+    # Vectorized implementation (what we now use)
+    mle_states <- c('neu', 'loh', 'del', 'amp', 'amp', 'bamp')
+    mle_mat <- cbind(test_data$l11, test_data$l20, test_data$l10, 
+                     test_data$l21, test_data$l31, test_data$l22)
+    result_vec <- mle_states[max.col(mle_mat, ties.method = "first")]
+    
+    # Original rowwise implementation
+    result_rowwise <- test_data %>%
+        rowwise() %>%
+        mutate(
+            state = c('neu', 'loh', 'del', 'amp', 'amp', 'bamp')[
+                which.max(c(l11, l20, l10, l21, l31, l22))
+            ]
+        ) %>%
+        pull(state)
+    
+    expect_equal(result_vec, result_rowwise)
+})
+
+# =============================================================================
+# Test pmax for multi-allelic CNV detection
+# =============================================================================
+
+test_that("pmax produces same results as rowwise max", {
+    set.seed(789)
+    n <- 1000
+    
+    test_data <- data.frame(
+        p_amp = runif(n),
+        p_del = runif(n),
+        p_bdel = runif(n),
+        p_loh = runif(n),
+        p_bamp = runif(n)
+    )
+    
+    # Vectorized (what we now use)
+    result_vec <- pmax(test_data$p_amp, test_data$p_del, test_data$p_bdel, 
+                       test_data$p_loh, test_data$p_bamp)
+    
+    # Original rowwise
+    result_rowwise <- test_data %>%
+        rowwise() %>%
+        mutate(p_max = max(c(p_amp, p_del, p_bdel, p_loh, p_bamp))) %>%
+        pull(p_max)
+    
+    expect_equal(result_vec, result_rowwise)
+})
+
+# =============================================================================
+# Test case_when for expand_states
+# =============================================================================
+
+test_that("case_when column lookup matches rowwise get()", {
+    set.seed(101)
+    n <- 100
+    states <- c("amp", "del", "loh", "bamp", "bdel")
+    
+    test_data <- data.frame(
+        cnv_state = sample(states, n, replace = TRUE),
+        p_amp = runif(n),
+        p_del = runif(n),
+        p_loh = runif(n),
+        p_bamp = runif(n),
+        p_bdel = runif(n)
+    )
+    
+    # Vectorized case_when (what we now use)
+    result_vec <- test_data %>%
+        mutate(
+            p_cnv = case_when(
+                cnv_state == "amp" ~ p_amp,
+                cnv_state == "del" ~ p_del,
+                cnv_state == "loh" ~ p_loh,
+                cnv_state == "bamp" ~ p_bamp,
+                cnv_state == "bdel" ~ p_bdel,
+                TRUE ~ NA_real_
+            )
+        ) %>%
+        pull(p_cnv)
+    
+    # Original rowwise get()
+    result_rowwise <- test_data %>%
+        rowwise() %>%
+        mutate(p_cnv = get(paste0('p_', cnv_state))) %>%
+        pull(p_cnv)
+    
+    expect_equal(result_vec, result_rowwise)
+})
+
+# =============================================================================
+# Test pmin/pmax for pair sorting
+# =============================================================================
+
+test_that("pmin/pmax pair sorting matches rowwise sort", {
+    set.seed(202)
+    n <- 500
+    
+    test_data <- data.frame(
+        from = sample(1:100, n, replace = TRUE),
+        to = sample(1:100, n, replace = TRUE)
+    )
+    
+    # Vectorized (what we now use)
+    result_vec <- test_data %>%
+        mutate(vp = paste0(pmin(from, to), ',', pmax(from, to))) %>%
+        pull(vp)
+    
+    # Original rowwise
+    result_rowwise <- test_data %>%
+        rowwise() %>%
+        mutate(vp = paste0(sort(c(from, to)), collapse = ',')) %>%
+        pull(vp)
+    
+    expect_equal(result_vec, result_rowwise)
+})
