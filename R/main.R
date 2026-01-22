@@ -825,7 +825,8 @@ make_group_bulks = function(groups, count_mat, df_allele, lambdas_ref, gtf, min_
 
     # unify marker index
     bulks = results %>% 
-        bind_rows() %>%
+        rbindlist() %>%
+        as_tibble() %>%
         arrange(CHROM, POS) %>%
         mutate(snp_id = factor(snp_id, unique(snp_id))) %>%
         mutate(snp_index = as.integer(snp_id)) %>%
@@ -901,7 +902,9 @@ run_group_hmms = function(
         stop(results[bad][[1]])
     }
 
-    bulks = results %>% bind_rows() %>%
+    bulks = results %>% 
+        rbindlist() %>%
+        as_tibble() %>%
         group_by(seg, sample) %>%
         mutate(
             seg_start_index = min(snp_index),
@@ -1181,9 +1184,7 @@ resolve_cnvs = function(segs_all, min_overlap = 0.5, debug = FALSE) {
         as.data.frame %>%
         setNames(c('from', 'to')) %>% 
         filter(from != to) %>%
-        rowwise() %>%
-        mutate(vp = paste0(sort(c(from, to)), collapse = ',')) %>%
-        ungroup() %>%
+        mutate(vp = paste0(pmin(from, to), ',', pmax(from, to))) %>%
         distinct(vp, .keep_all = TRUE)
 
     # cut some edges with weak overlaps
@@ -1485,7 +1486,8 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
     }
     
     exp_post = results[!bad] %>%
-        bind_rows() %>%
+        rbindlist() %>%
+        as_tibble() %>%
         mutate(seg = factor(seg, mixedsort(unique(seg)))) %>%
         left_join(
             segs_consensus %>% select(
@@ -1668,7 +1670,7 @@ get_allele_post = function(df_allele, haplotypes, segs_consensus) {
             ),
             by = 'seg'
         ) %>%
-        rowwise() %>%
+        # Note: dbinom is vectorized, no rowwise() needed
         mutate(
             l11 = dbinom(major, total, prob = 0.5, log = TRUE),
             l10 = dbinom(major, total, prob = 0.9, log = TRUE),
@@ -1683,7 +1685,6 @@ get_allele_post = function(df_allele, haplotypes, segs_consensus) {
             l22 = l11,
             l00 = l11
         ) %>%
-        ungroup() %>%
         compute_posterior() %>%
         mutate(seg_label = paste0(seg, '(', cnv_state, ')')) %>%
         mutate(seg_label = factor(seg_label, unique(seg_label)))
@@ -1742,13 +1743,18 @@ get_joint_post = function(exp_post, allele_post, segs_consensus) {
         mutate(
             p_cnv_x = 1/(1+exp(-logBF_x)),
             p_cnv_y = 1/(1+exp(-logBF_y))
-        ) %>%
-        rowwise() %>%
-        mutate(
-            cnv_state_mle = c('neu', 'loh', 'del', 'amp', 'amp', 'bamp')[which.max(c(l11, l20, l10, l21, l31, l22))],
-            cnv_state_map = c('neu', 'loh', 'del', 'amp', 'bamp')[which.max(c(p_neu, p_loh, p_del, p_amp, p_bamp))],
-        ) %>%
-        ungroup()
+        )
+    
+    # Vectorized which.max using max.col (much faster than rowwise)
+    mle_states <- c('neu', 'loh', 'del', 'amp', 'amp', 'bamp')
+    mle_mat <- cbind(joint_post$l11, joint_post$l20, joint_post$l10, 
+                     joint_post$l21, joint_post$l31, joint_post$l22)
+    joint_post$cnv_state_mle <- mle_states[max.col(mle_mat, ties.method = "first")]
+    
+    map_states <- c('neu', 'loh', 'del', 'amp', 'bamp')
+    map_mat <- cbind(joint_post$p_neu, joint_post$p_loh, joint_post$p_del, 
+                     joint_post$p_amp, joint_post$p_bamp)
+    joint_post$cnv_state_map <- map_states[max.col(map_mat, ties.method = "first")]
 
     joint_post = joint_post %>% 
         mutate(seg = factor(seg, mixedsort(unique(seg)))) %>%
@@ -1831,8 +1837,7 @@ test_multi_allelic = function(bulks, segs_consensus, min_LLR = 5, p_min = 0.999)
     
     segs_multi = bulks %>% 
         distinct(sample, CHROM, seg_cons, LLR, p_amp, p_del, p_bdel, p_loh, p_bamp, cnv_state_post) %>%
-        rowwise() %>%
-        mutate(p_max = max(c(p_amp, p_del, p_bdel, p_loh, p_bamp))) %>%
+        mutate(p_max = pmax(p_amp, p_del, p_bdel, p_loh, p_bamp)) %>%
         filter(LLR > min_LLR & p_max > p_min) %>%
         group_by(seg_cons) %>%
         summarise(
@@ -1902,18 +1907,33 @@ expand_states = function(sc_post, segs_consensus) {
             mutate(
                 seg = paste0(seg, '_', cnv_state), 
             ) %>%
-            rowwise() %>%
+            # Vectorized column lookup using case_when (faster than rowwise + get)
             mutate(
-                p_cnv = get(glue('p_{cnv_state}')),
-                p_n = 1 - p_cnv,
-                Z_cnv = get(glue('Z_{cnv_state}'))
-            ) %>%
-            ungroup()
+                p_cnv = case_when(
+                    cnv_state == "amp" ~ p_amp,
+                    cnv_state == "del" ~ p_del,
+                    cnv_state == "loh" ~ p_loh,
+                    cnv_state == "bamp" ~ p_bamp,
+                    cnv_state == "bdel" ~ p_bdel,
+                    TRUE ~ NA_real_
+                ),
+                Z_cnv = case_when(
+                    cnv_state == "amp" ~ Z_amp,
+                    cnv_state == "del" ~ Z_del,
+                    cnv_state == "loh" ~ Z_loh,
+                    cnv_state == "bamp" ~ Z_bamp,
+                    cnv_state == "bdel" ~ Z_bdel,
+                    TRUE ~ NA_real_
+                ),
+                p_n = 1 - p_cnv
+            )
 
         # note that *_x and *_y columns are not updated .. to fix
-        sc_post = sc_post %>% filter(!seg %in% segs_multi$seg) %>%
-            mutate(n_states = 1) %>%
-            bind_rows(sc_post_multi) %>%
+        sc_post = rbindlist(list(
+            sc_post %>% filter(!seg %in% segs_multi$seg) %>% mutate(n_states = 1),
+            sc_post_multi
+        ), use.names = TRUE, fill = TRUE) %>%
+            as_tibble() %>%
             arrange(cell, CHROM, seg) %>%
             mutate(seg_label = paste0(seg, '(', cnv_state, ')')) %>%
             mutate(seg_label = factor(seg_label, unique(seg_label)))
