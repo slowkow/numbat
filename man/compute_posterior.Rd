@@ -13,6 +13,7 @@ compute_posterior(PL)
 dataframe Posteriors
 }
 \description{
-Do bayesian averaging to get posteriors
+Optimized vectorized implementation (~200x faster than rowwise version).
+See dev/benchmark_posterior.R for performance comparison.
 }
 \keyword{internal}

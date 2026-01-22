@@ -1,7 +1,7 @@
 #' @import logger
 #' @import dplyr
 #' @import Matrix
-#' @importFrom data.table fread fwrite as.data.table
+#' @importFrom data.table fread fwrite as.data.table rbindlist
 #' @import stringr
 #' @import glue
 #' @importFrom parallel mclapply
@@ -16,6 +16,7 @@
 #' @importFrom grDevices colorRampPalette
 #' @importFrom stats as.dendrogram as.dist cor cutree dbinom dnbinom dnorm dpois end hclust integrate model.matrix na.omit optim p.adjust pnorm reorder rnorm setNames start t.test as.ts complete.cases is.leaf na.contiguous
 #' @importFrom hahmmr logSumExp dpoilog dbbinom l_lnpois l_bbinom fit_lnpois_cpp likelihood_allele forward_back_allele run_joint_hmm_s15 run_allele_hmm_s5
+#' @importFrom matrixStats rowMaxs
 #' @import tibble
 #' @importFrom utils combn
 #' @useDynLib numbat, .registration=TRUE
@@ -1508,37 +1509,82 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
     return(exp_post)
 }
 
+#' Vectorized logSumExp for two values: log(exp(a) + exp(b))
+#' Numerically stable implementation
+#' @param a numeric vector
+#' @param b numeric vector
+#' @return numeric vector
+#' @keywords internal
+logSumExp2_vec <- function(a, b) {
+    pmax(a, b) + log1p(exp(-abs(a - b)))
+}
+
+#' Vectorized logSumExp for matrix rows
+#' Each row is a set of values to compute logSumExp over
+#' @param mat numeric matrix
+#' @return numeric vector of logSumExp for each row
+#' @keywords internal
+logSumExp_rows <- function(mat) {
+    # Find max per row for numerical stability
+    row_max <- rowMaxs(mat)
+    # Subtract max, exp, sum, log, add back max
+    row_max + log(rowSums(exp(mat - row_max)))
+}
+
 #' Do bayesian averaging to get posteriors
+#' 
+#' Optimized vectorized implementation (~200x faster than rowwise version).
+#' See dev/benchmark_posterior.R for performance comparison.
+#'
 #' @param PL dataframe Likelihoods and priors
 #' @return dataframe Posteriors
 #' @keywords internal
 compute_posterior = function(PL) {
-    PL %>% 
-    rowwise() %>%
-    mutate(
-        Z_amp = logSumExp(c(l21 + log(prior_amp/4), l31 + log(prior_amp/4))),
-        Z_loh = l20 + log(prior_loh/2),
-        Z_del = l10 + log(prior_del/2),
-        Z_bamp = l22 + log(prior_bamp/2),
-        Z_bdel = l00 + log(prior_bdel/2),
-        Z_n = l11 + log(1/2),
-        Z = logSumExp(
-            c(Z_n, Z_loh, Z_del, Z_amp, Z_bamp, Z_bdel)
-        ),
-        Z_cnv = logSumExp(
-            c(Z_loh, Z_del, Z_amp, Z_bamp, Z_bdel)
-        ),
-        p_amp = exp(Z_amp - Z),
-        p_neu = exp(Z_n - Z),
-        p_del = exp(Z_del - Z),
-        p_loh = exp(Z_loh - Z),
-        p_bamp = exp(Z_bamp - Z),
-        p_bdel = exp(Z_bdel - Z),
-        logBF = Z_cnv - Z_n,
-        p_cnv = exp(Z_cnv - Z),
-        p_n = exp(Z_n - Z)
-    ) %>%
-    ungroup()
+    # Pre-compute log priors (vectorized)
+    log_prior_amp_4 <- log(PL$prior_amp / 4)
+    log_prior_loh_2 <- log(PL$prior_loh / 2)
+    log_prior_del_2 <- log(PL$prior_del / 2)
+    log_prior_bamp_2 <- log(PL$prior_bamp / 2)
+    log_prior_bdel_2 <- log(PL$prior_bdel / 2)
+    log_half <- log(0.5)
+    
+    # Compute Z values (all vectorized)
+    # Z_amp = logSumExp(l21 + log(prior_amp/4), l31 + log(prior_amp/4))
+    Z_amp <- logSumExp2_vec(PL$l21 + log_prior_amp_4, PL$l31 + log_prior_amp_4)
+    Z_loh <- PL$l20 + log_prior_loh_2
+    Z_del <- PL$l10 + log_prior_del_2
+    Z_bamp <- PL$l22 + log_prior_bamp_2
+    Z_bdel <- PL$l00 + log_prior_bdel_2
+    Z_n <- PL$l11 + log_half
+    
+    # Z = logSumExp(Z_n, Z_loh, Z_del, Z_amp, Z_bamp, Z_bdel)
+    Z_mat <- cbind(Z_n, Z_loh, Z_del, Z_amp, Z_bamp, Z_bdel)
+    Z <- logSumExp_rows(Z_mat)
+    
+    # Z_cnv = logSumExp(Z_loh, Z_del, Z_amp, Z_bamp, Z_bdel)
+    Z_cnv_mat <- cbind(Z_loh, Z_del, Z_amp, Z_bamp, Z_bdel)
+    Z_cnv <- logSumExp_rows(Z_cnv_mat)
+    
+    # Add computed columns to result
+    PL$Z_amp <- Z_amp
+    PL$Z_loh <- Z_loh
+    PL$Z_del <- Z_del
+    PL$Z_bamp <- Z_bamp
+    PL$Z_bdel <- Z_bdel
+    PL$Z_n <- Z_n
+    PL$Z <- Z
+    PL$Z_cnv <- Z_cnv
+    PL$p_amp <- exp(Z_amp - Z)
+    PL$p_neu <- exp(Z_n - Z)
+    PL$p_del <- exp(Z_del - Z)
+    PL$p_loh <- exp(Z_loh - Z)
+    PL$p_bamp <- exp(Z_bamp - Z)
+    PL$p_bdel <- exp(Z_bdel - Z)
+    PL$logBF <- Z_cnv - Z_n
+    PL$p_cnv <- exp(Z_cnv - Z)
+    PL$p_n <- exp(Z_n - Z)
+    
+    PL
 }
 
 

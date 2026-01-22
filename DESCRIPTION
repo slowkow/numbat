@@ -21,11 +21,13 @@ Imports:
     ggraph,
     ggtree,
     glue,
+    gtools,
     hahmmr,
     igraph,
     IRanges,
     logger,
     magrittr,
+    matrixStats,
     methods,
     optparse,
     parallel,
@@ -49,7 +51,6 @@ Suggests:
     ggrastr,
     ggrepel,
     knitr,
-    matrixStats,
     testthat (>= 3.0.0),
 Config/testthat/edition: 3
 LinkingTo: Rcpp, RcppArmadillo, roptim
