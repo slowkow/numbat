@@ -1512,17 +1512,23 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
 }
 
 #' Vectorized logSumExp for two values: log(exp(a) + exp(b))
-#' Numerically stable implementation
+#' Numerically stable implementation that correctly handles -Inf inputs
 #' @param a numeric vector
 #' @param b numeric vector
 #' @return numeric vector
 #' @keywords internal
 logSumExp2_vec <- function(a, b) {
-    pmax(a, b) + log1p(exp(-abs(a - b)))
+    max_val <- pmax(a, b)
+    result <- max_val + log1p(exp(-abs(a - b)))
+    # When both inputs are -Inf, max_val is -Inf and abs(a-b) is NaN
+    # The correct result is -Inf (log(0+0) = log(0) = -Inf)
+    result[is.infinite(max_val) & max_val < 0] <- -Inf
+    result
 }
 
 #' Vectorized logSumExp for matrix rows
 #' Each row is a set of values to compute logSumExp over
+#' Correctly handles rows where all values are -Inf (returns -Inf, not NaN)
 #' @param mat numeric matrix
 #' @return numeric vector of logSumExp for each row
 #' @keywords internal
@@ -1530,7 +1536,11 @@ logSumExp_rows <- function(mat) {
     # Find max per row for numerical stability
     row_max <- rowMaxs(mat)
     # Subtract max, exp, sum, log, add back max
-    row_max + log(rowSums(exp(mat - row_max)))
+    result <- row_max + log(rowSums(exp(mat - row_max)))
+    # When all values in a row are -Inf, row_max is -Inf and the subtraction
+    # produces NaN (-Inf - (-Inf) = NaN). The correct result is -Inf.
+    result[is.infinite(row_max) & row_max < 0] <- -Inf
+    result
 }
 
 #' Do bayesian averaging to get posteriors

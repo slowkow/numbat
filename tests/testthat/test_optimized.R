@@ -37,6 +37,25 @@ test_that("logSumExp2_vec handles edge cases", {
     expect_true(all(result >= pmax(a, b)))
 })
 
+test_that("logSumExp2_vec correctly handles -Inf inputs", {
+    # When both inputs are -Inf, result should be -Inf (not NaN)
+    # This is mathematically correct: log(exp(-Inf) + exp(-Inf)) = log(0 + 0) = log(0) = -Inf
+    a <- c(-1, -Inf, -Inf)
+    b <- c(-Inf, -2, -Inf)
+    
+    result <- numbat:::logSumExp2_vec(a, b)
+    
+    # First element: log(exp(-1) + exp(-Inf)) = log(exp(-1)) = -1
+    expect_equal(result[1], -1, tolerance = 1e-10)
+    
+    # Second element: log(exp(-Inf) + exp(-2)) = log(exp(-2)) = -2
+    expect_equal(result[2], -2, tolerance = 1e-10)
+    
+    # Third element: both -Inf, result should be -Inf (not NaN)
+    expect_true(is.infinite(result[3]) && result[3] < 0)
+    expect_false(is.nan(result[3]))
+})
+
 test_that("logSumExp_rows computes row-wise logSumExp correctly", {
     mat <- matrix(c(
         -1, -2, -3,
@@ -53,6 +72,30 @@ test_that("logSumExp_rows computes row-wise logSumExp correctly", {
     })
     
     expect_equal(result, expected, tolerance = 1e-10)
+})
+
+test_that("logSumExp_rows correctly handles rows with all -Inf values", {
+    # When all values in a row are -Inf, result should be -Inf (not NaN)
+    # This is critical for compute_posterior when all CNV priors are 0
+    mat <- matrix(c(
+        -1, -2, -3,        # Normal row
+        -Inf, -Inf, -Inf,  # All -Inf row
+        -1, -Inf, -3       # Mixed row
+    ), nrow = 3, byrow = TRUE)
+    
+    result <- numbat:::logSumExp_rows(mat)
+    
+    # First row: normal computation
+    expect_false(is.nan(result[1]))
+    expect_false(is.infinite(result[1]))
+    
+    # Second row: all -Inf should give -Inf, not NaN
+    expect_true(is.infinite(result[2]) && result[2] < 0)
+    expect_false(is.nan(result[2]))
+    
+    # Third row: mixed, should be finite
+    expect_false(is.nan(result[3]))
+    expect_false(is.infinite(result[3]))
 })
 
 # =============================================================================
@@ -103,7 +146,6 @@ test_that("compute_posterior produces valid probabilities", {
 
 test_that("compute_posterior handles very small priors correctly", {
     # Test with very small (but non-zero) priors
-    # Note: Exactly zero priors produce NaN due to log(0) = -Inf, which is expected
     test_data <- data.frame(
         l00 = c(-10, -10),
         l10 = c(-10, -10),
@@ -128,6 +170,38 @@ test_that("compute_posterior handles very small priors correctly", {
     # Probabilities with tiny priors should be essentially zero
     expect_true(result$p_amp[1] < 1e-5)
     expect_true(result$p_loh[2] < 1e-5)
+})
+
+test_that("compute_posterior handles zero priors correctly", {
+    # Test with exactly zero priors for all CNV states
+    # This can happen when priors < 0.05 are set to 0 in get_exp_post
+    # Previously this produced NaN, now it should produce valid results
+    test_data <- data.frame(
+        l00 = c(-10, -10),
+        l10 = c(-10, -8),
+        l11 = c(-5, -5),
+        l20 = c(-10, -10),
+        l21 = c(-10, -10),
+        l22 = c(-10, -10),
+        l31 = c(-10, -10),
+        prior_amp = c(0, 0),
+        prior_loh = c(0, 0),
+        prior_del = c(0, 0),
+        prior_bamp = c(0, 0),
+        prior_bdel = c(0, 0)
+    )
+    
+    result <- numbat:::compute_posterior(test_data)
+    
+    # When all CNV priors are 0, p_cnv should be 0 (not NaN)
+    expect_false(any(is.nan(result$p_cnv)))
+    expect_equal(result$p_cnv, c(0, 0))
+    
+    # p_neu should be 1 when all CNV priors are 0
+    expect_equal(result$p_neu, c(1, 1))
+    
+    # p_cnv + p_n should still equal 1
+    expect_equal(result$p_cnv + result$p_n, c(1, 1))
 })
 
 # =============================================================================

@@ -51,18 +51,28 @@ format_mem <- function(mb) {
 }
 
 # Vectorized logSumExp for two values: log(exp(a) + exp(b))
-# Numerically stable version
+# Numerically stable version that correctly handles -Inf inputs
 logSumExp2 <- function(a, b) {
-    pmax(a, b) + log1p(exp(-abs(a - b)))
+    max_val <- pmax(a, b)
+    result <- max_val + log1p(exp(-abs(a - b)))
+    # When both inputs are -Inf, max_val is -Inf and abs(a-b) is NaN
+    # The correct result is -Inf (log(0+0) = log(0) = -Inf)
+    result[is.infinite(max_val) & max_val < 0] <- -Inf
+    result
 }
 
 # Vectorized logSumExp for multiple columns (matrix rows)
 # Each row is a set of values to sum
+# Correctly handles rows where all values are -Inf (returns -Inf, not NaN)
 logSumExp_rowwise <- function(mat) {
     # Find max per row for numerical stability
     row_max <- matrixStats::rowMaxs(mat)
     # Subtract max, exp, sum, log, add back max
-    row_max + log(rowSums(exp(mat - row_max)))
+    result <- row_max + log(rowSums(exp(mat - row_max)))
+    # When all values in a row are -Inf, row_max is -Inf and the subtraction
+    # produces NaN (-Inf - (-Inf) = NaN). The correct result is -Inf.
+    result[is.infinite(row_max) & row_max < 0] <- -Inf
+    result
 }
 
 # -----------------------------------------------------------------------------
