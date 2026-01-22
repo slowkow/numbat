@@ -563,11 +563,21 @@ Parameters:
 
         # note that dist_mat gets modified by NJ
         if(!skip_nj){
-            log_message('Building NJ tree ...', verbose = verbose)
-            treeNJ = ape::nj(dist_mat) %>%
-                ape::root(outgroup = 'outgroup') %>%
-                ape::drop.tip('outgroup') %>%
-                reorder(order = 'postorder')
+            # Use fastreeR if available for faster NJ (especially for large datasets)
+            use_fastnj <- requireNamespace("fastreeR", quietly = TRUE) && nrow(P) > 500
+            if (use_fastnj) {
+                log_message('Building NJ tree (RapidNJ) ...', verbose = verbose)
+                treeNJ = fastreeR::fast_nj(dist_mat, method = "rapidnj") %>%
+                    ape::root(outgroup = 'outgroup') %>%
+                    ape::drop.tip('outgroup') %>%
+                    reorder(order = 'postorder')
+            } else {
+                log_message('Building NJ tree ...', verbose = verbose)
+                treeNJ = ape::nj(dist_mat) %>%
+                    ape::root(outgroup = 'outgroup') %>%
+                    ape::drop.tip('outgroup') %>%
+                    reorder(order = 'postorder')
+            }
             NJ_score = score_tree(treeNJ, as.matrix(P))$l_tree
 
             if (UPGMA_score > NJ_score) {
