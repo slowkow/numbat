@@ -714,7 +714,10 @@ Parameters:
     
     log_message('All done!')
 
-    return('Success')
+    # Create and return the Numbat object
+    nb <- Numbat$new(out_dir = out_dir, i = max_iter, gtf = gtf)
+    
+    return(nb)
 }
 
 segs_equal = function(segs_1, segs_2) {

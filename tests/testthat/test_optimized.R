@@ -6,6 +6,50 @@ library(numbat)
 library(dplyr)
 
 # =============================================================================
+# Test run_numbat return type
+# =============================================================================
+
+test_that("Numbat class exists and can be instantiated from test data", {
+    # This test ensures that the Numbat class is properly defined
+    # and that run_numbat() will return the correct type (Numbat object, not a string)
+    
+    # Check that Numbat is an R6 class generator
+    expect_true(inherits(Numbat, "R6ClassGenerator"),
+                info = "Numbat should be an R6 class generator")
+    
+    # Check that Numbat has expected fields
+    expect_true("clone_post" %in% names(Numbat$public_fields),
+                info = "Numbat class should have clone_post field")
+    expect_true("joint_post" %in% names(Numbat$public_fields),
+                info = "Numbat class should have joint_post field")
+    expect_true("segs_consensus" %in% names(Numbat$public_fields),
+                info = "Numbat class should have segs_consensus field")
+})
+
+test_that("run_numbat return value would be Numbat object, not string", {
+    # This is a regression test to ensure run_numbat returns a Numbat object
+    # We can't easily run the full pipeline in a test, but we can verify
+    # that the function body doesn't return a simple string like "Success"
+    
+    # Get the function body of run_numbat
+    func_body <- deparse(body(run_numbat))
+    func_body_text <- paste(func_body, collapse = "\n")
+    
+    # Check that it doesn't return a bare string "Success"
+    # The return statement should reference Numbat$new or similar
+    expect_false(
+        grepl("return\\(['\"]Success['\"]\\)", func_body_text),
+        info = "run_numbat should not return the string 'Success' - it should return a Numbat object"
+    )
+    
+    # Check that the function returns a Numbat object
+    expect_true(
+        grepl("Numbat\\$new", func_body_text),
+        info = "run_numbat should create and return a Numbat object via Numbat$new()"
+    )
+})
+
+# =============================================================================
 # Test helper functions
 # =============================================================================
 
