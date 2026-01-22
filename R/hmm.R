@@ -1,4 +1,3 @@
-#'@import Rcpp
 NULL
 
 ############ Allele HMMs ############

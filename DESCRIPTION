@@ -35,7 +35,6 @@ Imports:
     patchwork,
     pryr,
     purrr,
-    Rcpp,
     RhpcBLASctl,
     R.utils,
     scales,
@@ -53,9 +52,7 @@ Suggests:
     knitr,
     testthat (>= 3.0.0),
 Config/testthat/edition: 3
-LinkingTo: Rcpp, RcppArmadillo, roptim
-NeedsCompilation: yes
-SystemRequirements: GNU make
+NeedsCompilation: no
 Author: Teng Gao [cre, aut], Ruslan Soldatov [aut], Hirak Sarkar [aut], Evan Biederstedt [aut], Peter Kharchenko [aut]
 Maintainer: Teng Gao <tgaoteng@gmail.com>
 RoxygenNote: 7.3.3

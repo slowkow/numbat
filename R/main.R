@@ -19,7 +19,6 @@
 #' @importFrom matrixStats rowMaxs
 #' @import tibble
 #' @importFrom utils combn
-#' @useDynLib numbat, .registration=TRUE
 NULL
 
 #' Run workflow to decompose tumor subclones
@@ -1963,15 +1962,11 @@ mixedsort <- function(x,
                       decreasing = FALSE,
                       na.last = TRUE,
                       blank.last = FALSE,
-                      numeric.type = c("decimal", "roman"),
-                      roman.case = c("upper", "lower", "both"),
                       scientific = TRUE) {
   ord <- mixedorder(x,
     decreasing = decreasing,
     na.last = na.last,
     blank.last = blank.last,
-    numeric.type = numeric.type,
-    roman.case = roman.case,
     scientific = scientific
   )
   x[ord]
@@ -1982,16 +1977,11 @@ mixedorder <- function(x,
                        decreasing = FALSE,
                        na.last = TRUE,
                        blank.last = FALSE,
-                       numeric.type = c("decimal", "roman"),
-                       roman.case = c("upper", "lower", "both"),
                        scientific = TRUE) {
   # - Split each each character string into an vector of strings and
   #   numbers
   # - Separately rank numbers and strings
   # - Combine orders so that strings follow numbers
-
-  numeric.type <- match.arg(numeric.type)
-  roman.case <- match.arg(roman.case)
 
   if (length(x) < 1) {
     return(NULL)
@@ -2005,27 +1995,14 @@ mixedorder <- function(x,
 
   delim <- "\\$\\@\\$"
 
-  if (numeric.type == "decimal") {
-    if (scientific) {
-      regex <- "((?:(?i)(?:[-+]?)(?:(?=[.]?[0123456789])(?:[0123456789]*)(?:(?:[.])(?:[0123456789]{0,}))?)(?:(?:[eE])(?:(?:[-+]?)(?:[0123456789]+))|)))"
-    } # uses PERL syntax
-    else {
-      regex <- "((?:(?i)(?:[-+]?)(?:(?=[.]?[0123456789])(?:[0123456789]*)(?:(?:[.])(?:[0123456789]{0,}))?)))"
-    } # uses PERL syntax
-
-    numeric <- function(x) as.numeric(x)
-  }
-  else if (numeric.type == "roman") {
-    regex <- switch(roman.case,
-      "both"  = "([IVXCLDMivxcldm]+)",
-      "upper" = "([IVXCLDM]+)",
-      "lower" = "([ivxcldm]+)"
-    )
-    numeric <- function(x) roman2int(x)
-  }
+  if (scientific) {
+    regex <- "((?:(?i)(?:[-+]?)(?:(?=[.]?[0123456789])(?:[0123456789]*)(?:(?:[.])(?:[0123456789]{0,}))?)(?:(?:[eE])(?:(?:[-+]?)(?:[0123456789]+))|)))"
+  } # uses PERL syntax
   else {
-    stop("Unknown value for numeric.type: ", numeric.type)
-  }
+    regex <- "((?:(?i)(?:[-+]?)(?:(?=[.]?[0123456789])(?:[0123456789]*)(?:(?:[.])(?:[0123456789]{0,}))?)))"
+  } # uses PERL syntax
+
+  numeric <- function(x) as.numeric(x)
 
   nonnumeric <- function(x) {
     ifelse(is.na(numeric(x)), toupper(x), NA)
@@ -2132,29 +2109,6 @@ mixedorder <- function(x,
 }
 
 
-#' @keywords internal
-roman2int <- function(roman){
-    roman <- trimws(toupper(as.character(roman)))
-
-    roman2int.inner <- function(roman){
-        results <- roman2int_internal(letters = as.character(roman), nchar = as.integer(nchar(roman)))
-        return(results)
-    }
-
-    tryIt <- function(x){
-            retval <- try(roman2int.inner(x), silent=TRUE)
-            if(is.numeric(retval)){
-                retval
-            }
-            else{
-                NA
-            }
-        }
-
-    retval <- sapply(roman, tryIt)
-
-    retval
-}
 
 
 ## for tidyverse (magrittr & dplyr) functions 
