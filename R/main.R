@@ -1241,7 +1241,9 @@ resolve_cnvs = function(segs_all, min_overlap = 0.5, debug = FALSE) {
 #' @keywords internal
 get_exp_likelihoods = function(exp_counts, diploid_chroms = NULL, use_loh = FALSE, depth_obs = NULL, mu = NULL, sigma = NULL) {
     
-    exp_counts = exp_counts %>% filter(!is.na(Y_obs)) %>% filter(lambda_ref > 0)
+    # Use base R filtering for speed (avoid dplyr overhead in hot loop)
+    valid_idx = !is.na(exp_counts$Y_obs) & exp_counts$lambda_ref > 0
+    exp_counts = exp_counts[valid_idx, , drop = FALSE]
     
     if (is.null(depth_obs)){
         depth_obs = sum(exp_counts$Y_obs)
@@ -1254,38 +1256,59 @@ get_exp_likelihoods = function(exp_counts, diploid_chroms = NULL, use_loh = FALS
     }
 
     if (is.null(mu) | is.null(sigma)) {
-
         if (!is.null(diploid_chroms)) {
-            exp_counts_diploid = exp_counts %>% filter(!loh) %>% filter(CHROM %in% diploid_chroms)
+            diploid_idx = !exp_counts$loh & exp_counts$CHROM %in% diploid_chroms
         } else {
-            exp_counts_diploid = exp_counts %>% filter(!loh) %>% filter(cnv_state %in% ref_states)
+            diploid_idx = !exp_counts$loh & exp_counts$cnv_state %in% ref_states
         }
+        exp_counts_diploid = exp_counts[diploid_idx, , drop = FALSE]
 
-        fit = exp_counts_diploid %>% {fit_lnpois_cpp(.$Y_obs, .$lambda_ref, depth_obs)}
+        fit = fit_lnpois_cpp(exp_counts_diploid$Y_obs, exp_counts_diploid$lambda_ref, depth_obs)
         mu = fit[1]
         sigma = fit[2]
     }
 
-    res = exp_counts %>% 
-        filter(cnv_state != 'neu') %>%
-        group_by(CHROM, seg, cnv_state) %>%
-        summarise(
-            n = n(),
-            phi_mle = calc_phi_mle_lnpois(Y_obs, lambda_ref, depth_obs, mu, sigma, lower = 0.1, upper = 10),
-            l11 = l_lnpois(Y_obs, lambda_ref, depth_obs, mu, sigma, phi = 1),
-            l20 = l11,
-            l10 = l_lnpois(Y_obs, lambda_ref, depth_obs, mu, sigma, phi = 0.5),
-            l21 = l_lnpois(Y_obs, lambda_ref, depth_obs, mu, sigma, phi = 1.5),
-            l31 = l_lnpois(Y_obs, lambda_ref, depth_obs, mu, sigma, phi = 2),
-            l22 = l31,
-            l32 = l_lnpois(Y_obs, lambda_ref, depth_obs, mu, sigma, phi = 2.5),
-            l00 = l_lnpois(Y_obs, lambda_ref, depth_obs, mu, sigma, phi = 0.25),
-            mu = UQ(mu),
-            sigma = UQ(sigma),
-            .groups = 'drop'
-        )
+    # Filter to non-neutral segments for likelihood calculation
+    cnv_idx = exp_counts$cnv_state != 'neu'
+    exp_cnv = exp_counts[cnv_idx, , drop = FALSE]
+    
+    if (nrow(exp_cnv) == 0) {
+        return(data.frame(
+            CHROM = character(0), seg = character(0), cnv_state = character(0),
+            n = integer(0), phi_mle = numeric(0), 
+            l11 = numeric(0), l20 = numeric(0), l10 = numeric(0),
+            l21 = numeric(0), l31 = numeric(0), l22 = numeric(0),
+            l32 = numeric(0), l00 = numeric(0), mu = numeric(0), sigma = numeric(0)
+        ))
+    }
+    
+    # Use data.table for fast grouped operations
+    dt = data.table::as.data.table(exp_cnv)
+    
+    res = dt[, {
+        Y = Y_obs
+        lref = lambda_ref
+        n_genes = .N
+        phi_mle_val = calc_phi_mle_lnpois(Y, lref, depth_obs, mu, sigma, lower = 0.1, upper = 10)
+        l11_val = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 1)
         
-    return(res)
+        list(
+            n = n_genes,
+            phi_mle = phi_mle_val,
+            l11 = l11_val,
+            l20 = l11_val,
+            l10 = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 0.5),
+            l21 = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 1.5),
+            l31 = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 2),
+            l22 = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 2),
+            l32 = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 2.5),
+            l00 = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 0.25),
+            mu = mu,
+            sigma = sigma
+        )
+    }, by = .(CHROM, seg, cnv_state)]
+    
+    return(as.data.frame(res))
 }
 
 #' get the single cell expression data (sparse-aware version)
@@ -1446,39 +1469,64 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
     
     # Pre-compute cell totals for normalization (efficient on sparse matrix)
     cell_totals = Matrix::colSums(exp_sc$counts)
+    
+    # Pre-extract metadata as a base data.frame (avoid repeated tibble operations)
+    metadata_df = as.data.frame(exp_sc$metadata)
+    gene_vec = metadata_df$gene
+    
+    # Pre-compute lambda_ref for each unique reference (avoid repeated lookups)
+    unique_refs = unique(sc_refs)
+    lambda_ref_cache = lapply(setNames(unique_refs, unique_refs), function(ref) {
+        lambdas_ref[gene_vec, ref]
+    })
+    
+    # Group cells by reference for potential batching benefits
+    cells_by_ref = split(cells, sc_refs[cells])
 
     log_message(glue('Computing expression posteriors for {length(cells)} cells ({ncores} cores) ...'), verbose = verbose)
     start_time <- Sys.time()
     
+    # Process cells grouped by reference - cells with same ref share lambda_ref lookup
     results = mclapply(
-        cells,
+        names(cells_by_ref),
         mc.cores = ncores,
-        function(cell) {
-   
-            ref = sc_refs[cell]
-
-            # Extract this cell's counts efficiently from sparse matrix
-            cell_counts = exp_sc$counts[, cell, drop = TRUE]
-            cell_total = cell_totals[cell]
+        function(ref) {
+            ref_cells = cells_by_ref[[ref]]
+            lambda_ref_vec = lambda_ref_cache[[ref]]
             
-            # Combine with metadata
-            exp_sc_cell = exp_sc$metadata %>%
-                mutate(
-                    Y_obs = as.numeric(cell_counts),
-                    lambda_ref = lambdas_ref[, ref][gene],
-                    lambda_obs = Y_obs / cell_total,
-                    logFC = log2(lambda_obs / lambda_ref)
+            # Process all cells that share this reference
+            lapply(ref_cells, function(cell) {
+                # Extract counts efficiently from sparse matrix
+                cell_counts = exp_sc$counts[, cell, drop = TRUE]
+                cell_total = cell_totals[cell]
+                
+                # Build data frame directly with pre-computed lambda_ref
+                Y_obs = as.numeric(cell_counts)
+                lambda_obs = Y_obs / cell_total
+                
+                exp_sc_cell = data.frame(
+                    metadata_df,
+                    Y_obs = Y_obs,
+                    lambda_ref = lambda_ref_vec,
+                    lambda_obs = lambda_obs,
+                    logFC = log2(lambda_obs / lambda_ref_vec),
+                    stringsAsFactors = FALSE
                 )
-
-            exp_sc_cell %>%
-                get_exp_likelihoods(
+                
+                res = get_exp_likelihoods(
+                    exp_sc_cell,
                     use_loh = use_loh,
                     diploid_chroms = diploid_chroms
-                ) %>%
-                mutate(cell = cell, ref = ref)
-
+                )
+                res$cell = cell
+                res$ref = ref
+                res
+            })
         }
     )
+    
+    # Flatten the nested list structure (list of lists -> single list)
+    results = unlist(results, recursive = FALSE)
 
     elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
     
@@ -1486,8 +1534,7 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
 
     if (any(bad)) {
         if (verbose) {log_warn(glue('{sum(bad)} cell(s) failed'))}
-        log_warn(results[bad][1])
-        log_warn(cells[bad][1])
+        log_warn(results[bad][[1]])
     } else {
         log_message(glue('Expression posteriors computed in {elapsed} seconds'), verbose = verbose)
     }
