@@ -19,6 +19,7 @@
 #' @importFrom matrixStats rowMaxs
 #' @import tibble
 #' @importFrom utils combn
+#' @importFrom irlba irlba
 NULL
 
 #' Run workflow to decompose tumor subclones
@@ -544,11 +545,9 @@ Parameters:
         )
 
         # contruct initial tree
-        log_message(glue('Computing pairwise distances for {nrow(P)} cells ({ncol(P)} segments) ...'), verbose = verbose)
-        start_time <- Sys.time()
-        dist_mat = parallelDist::parDist(rbind(P, 'outgroup' = 0), threads = ncores)
-        elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
-        log_message(glue('Distance matrix computed in {elapsed} seconds'), verbose = verbose)
+        log_message(glue('Building tree for {nrow(P)} cells ({ncol(P)} segments) ...'), verbose = verbose)
+        P_with_outgroup = rbind(P, 'outgroup' = 0)
+        dist_mat = compute_dist_with_pca(P_with_outgroup, n_pcs = 100, ncores = ncores, verbose = verbose)
 
         log_message('Building UPGMA tree ...', verbose = verbose)
         treeUPGMA = upgma(dist_mat) %>%
@@ -768,11 +767,7 @@ exp_hclust = function(count_mat, lambdas_ref, gtf, sc_refs = NULL, window = 101,
         verbose = verbose
     ) %>% t
 
-    log_message(glue('Computing pairwise distances for {nrow(gexp_roll_wide)} cells x {ncol(gexp_roll_wide)} segments ...'), verbose = verbose)
-    start_time <- Sys.time()
-    dist_mat = parallelDist::parDist(gexp_roll_wide, threads = ncores)
-    elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
-    log_message(glue('Distance matrix computed in {elapsed} seconds'), verbose = verbose)
+    dist_mat = compute_dist_with_pca(gexp_roll_wide, n_pcs = 100, ncores = ncores, verbose = verbose)
 
     if (sum(is.na(dist_mat)) > 0) {
         log_warn('NAs in distance matrix, filling with 0s. Consider filtering out cells with low coverage.')
@@ -1521,6 +1516,82 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
         mutate(seg_label = factor(seg_label, unique(seg_label)))
     
     return(exp_post)
+}
+
+#' Compute distance matrix with optional PCA dimensionality reduction
+#'
+#' For high-dimensional data (many segments), PCA can dramatically speed up
+#' distance computation while preserving the major distance structure.
+#' This is a standard approach in single-cell analysis (e.g., Seurat, Scanpy).
+#'
+#' @param mat numeric matrix Cells (rows) x features (columns)
+#' @param n_pcs integer Maximum number of PCs to compute (default 100)
+#' @param min_features integer Minimum features to trigger PCA (default 200)
+#' @param ncores integer Number of threads for distance computation
+#' @param seed integer Random seed for reproducibility in irlba
+#' @param verbose logical Whether to print progress messages
+#' @return dist Distance matrix
+#' @keywords internal
+compute_dist_with_pca <- function(mat, n_pcs = 100, min_features = 200, 
+                                   ncores = 1, seed = 42, verbose = TRUE) {
+    n_cells <- nrow(mat)
+    n_features <- ncol(mat)
+    
+    # Determine actual number of PCs (can't exceed dimensions)
+    n_pcs_actual <- min(n_pcs, n_features - 1, n_cells - 1)
+    
+    # Only do PCA if we have significantly more features than PCs
+    if (n_features > min_features && n_features > n_pcs_actual * 2) {
+        if (verbose) {
+            log_message(glue('Reducing {n_features} features to {n_pcs_actual} PCs via truncated SVD...'))
+        }
+        
+        start_time <- Sys.time()
+        
+        # Center the data (required for PCA)
+        col_means <- colMeans(mat)
+        mat_centered <- sweep(mat, 2, col_means, "-")
+        
+        # Truncated SVD via irlba (fast for large sparse/dense matrices)
+        set.seed(seed)
+        svd_result <- irlba(mat_centered, nv = n_pcs_actual)
+        
+        # Project onto PCs: U * D gives the PC scores
+        mat_reduced <- svd_result$u %*% diag(svd_result$d)
+        rownames(mat_reduced) <- rownames(mat)
+        
+        elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+        
+        if (verbose) {
+            # Estimate variance explained (approximate for truncated SVD)
+            total_var <- sum(mat_centered^2)
+            explained_var <- sum(svd_result$d^2)
+            pct_var <- round(explained_var / total_var * 100, 1)
+            log_message(glue('PCA completed in {elapsed}s. Top {n_pcs_actual} PCs explain ~{pct_var}% of variance'))
+        }
+        
+        mat_for_dist <- mat_reduced
+    } else {
+        if (verbose && n_features <= min_features) {
+            log_message(glue('Skipping PCA ({n_features} features <= {min_features} threshold)'))
+        }
+        mat_for_dist <- mat
+    }
+    
+    # Compute pairwise distances
+    if (verbose) {
+        log_message(glue('Computing pairwise distances for {nrow(mat_for_dist)} cells x {ncol(mat_for_dist)} dimensions...'))
+    }
+    
+    start_time <- Sys.time()
+    dist_mat <- parallelDist::parDist(mat_for_dist, threads = ncores)
+    elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+    
+    if (verbose) {
+        log_message(glue('Distance matrix computed in {elapsed}s'))
+    }
+    
+    return(dist_mat)
 }
 
 #' Vectorized logSumExp for two values: log(exp(a) + exp(b))
