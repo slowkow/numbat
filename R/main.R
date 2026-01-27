@@ -563,11 +563,11 @@ Parameters:
 
         # note that dist_mat gets modified by NJ
         if(!skip_nj){
-            # Use fastreeR if available for faster NJ (especially for large datasets)
-            use_fastnj <- requireNamespace("fastreeR", quietly = TRUE) && nrow(P) > 500
+            # Use phylobuild if available for faster NJ (especially for large datasets)
+            use_fastnj <- requireNamespace("phylobuild", quietly = TRUE) && nrow(P) > 500
             if (use_fastnj) {
                 log_message('Building NJ tree (RapidNJ) ...', verbose = verbose)
-                treeNJ = fastreeR::fast_nj(dist_mat, method = "rapidnj") %>%
+                treeNJ = phylobuild::fast_nj(dist_mat, method = "rapidnj") %>%
                     ape::root(outgroup = 'outgroup') %>%
                     ape::drop.tip('outgroup') %>%
                     reorder(order = 'postorder')

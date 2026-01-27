@@ -47,7 +47,7 @@ Imports:
     vcfR,
     zoo
 Suggests: 
-    fastreeR,
+    phylobuild,
     ggrastr,
     ggrepel,
     knitr,
