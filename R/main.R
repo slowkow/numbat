@@ -1311,6 +1311,76 @@ get_exp_likelihoods = function(exp_counts, diploid_chroms = NULL, use_loh = FALS
     return(as.data.frame(res))
 }
 
+#' Streamlined expression likelihood computation (internal helper)
+#' 
+#' Optimized version that uses pre-computed indices and avoids data.frame construction.
+#' @param Y_obs numeric vector of observed counts (already filtered to valid genes)
+#' @param lambda_ref numeric vector of reference lambdas (already filtered)
+#' @param depth_obs numeric total depth for this cell
+#' @param group_idx list of integer vectors, each containing row indices for a segment group
+#' @param group_info data.frame with CHROM, seg, cnv_state for each group
+#' @param diploid_idx logical vector indicating diploid genes (for fitting)
+#' @param cnv_idx logical vector indicating non-neutral genes (for likelihood calc)
+#' @return data.frame with likelihood results
+#' @keywords internal
+get_exp_likelihoods_fast = function(Y_obs, lambda_ref, depth_obs, group_idx, group_info, 
+                                     diploid_idx, cnv_idx) {
+    
+    # Fit mu/sigma on diploid genes
+    Y_diploid = Y_obs[diploid_idx]
+    lambda_diploid = lambda_ref[diploid_idx]
+    fit = fit_lnpois_cpp(Y_diploid, lambda_diploid, depth_obs)
+    mu = fit[1]
+    sigma = fit[2]
+    
+    # Compute likelihoods for each CNV segment group
+    n_groups = nrow(group_info)
+    
+    # Pre-allocate result vectors
+    n_vec = integer(n_groups)
+    phi_mle_vec = numeric(n_groups)
+    l11_vec = numeric(n_groups)
+    l10_vec = numeric(n_groups)
+    l21_vec = numeric(n_groups)
+    l31_vec = numeric(n_groups)
+    l32_vec = numeric(n_groups)
+    l00_vec = numeric(n_groups)
+    
+    for (i in seq_len(n_groups)) {
+        idx = group_idx[[i]]
+        Y = Y_obs[idx]
+        lref = lambda_ref[idx]
+        
+        n_vec[i] = length(idx)
+        phi_mle_vec[i] = calc_phi_mle_lnpois(Y, lref, depth_obs, mu, sigma, lower = 0.1, upper = 10)
+        l11_vec[i] = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 1)
+        l10_vec[i] = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 0.5)
+        l21_vec[i] = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 1.5)
+        l31_vec[i] = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 2)
+        l32_vec[i] = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 2.5)
+        l00_vec[i] = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 0.25)
+    }
+    
+    data.frame(
+        CHROM = group_info$CHROM,
+        seg = group_info$seg,
+        cnv_state = group_info$cnv_state,
+        n = n_vec,
+        phi_mle = phi_mle_vec,
+        l11 = l11_vec,
+        l20 = l11_vec,
+        l10 = l10_vec,
+        l21 = l21_vec,
+        l31 = l31_vec,
+        l22 = l31_vec,
+        l32 = l32_vec,
+        l00 = l00_vec,
+        mu = mu,
+        sigma = sigma,
+        stringsAsFactors = FALSE
+    )
+}
+
 #' get the single cell expression data (sparse-aware version)
 #' @param segs_consensus dataframe Consensus segments
 #' @param count_mat dgCMatrix gene expression count matrix
@@ -1466,66 +1536,233 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
     }
 
     cells = names(sc_refs)
+    n_cells = length(cells)
     
     # Pre-compute cell totals for normalization (efficient on sparse matrix)
     cell_totals = Matrix::colSums(exp_sc$counts)
     
-    # Pre-extract metadata as a base data.frame (avoid repeated tibble operations)
+    # Pre-extract metadata vectors (avoid data.frame operations in loop)
     metadata_df = as.data.frame(exp_sc$metadata)
     gene_vec = metadata_df$gene
+    n_genes = length(gene_vec)
+    meta_CHROM = metadata_df$CHROM
+    meta_seg = metadata_df$seg
+    meta_cnv_state = metadata_df$cnv_state
+    meta_loh = metadata_df$loh
     
-    # Pre-compute lambda_ref for each unique reference (avoid repeated lookups)
+    # Determine ref_states for diploid filtering
+    if (use_loh) {
+        ref_states = c('neu', 'loh')
+    } else {
+        ref_states = c('neu')
+    }
+    
+    # Pre-compute indices that depend only on reference (not on cell)
+    # For each reference: valid indices, diploid indices, CNV indices, and group structure
     unique_refs = unique(sc_refs)
-    lambda_ref_cache = lapply(setNames(unique_refs, unique_refs), function(ref) {
-        lambdas_ref[gene_vec, ref]
+    ref_precomputed = lapply(setNames(unique_refs, unique_refs), function(ref) {
+        lambda_ref_vec = lambdas_ref[gene_vec, ref]
+        
+        # Valid genes: lambda_ref > 0 (Y_obs NA check must be per-cell)
+        valid_lambda_idx = which(lambda_ref_vec > 0)
+        
+        # For valid genes only, compute diploid and CNV indices
+        if (!is.null(diploid_chroms)) {
+            diploid_mask = !meta_loh[valid_lambda_idx] & meta_CHROM[valid_lambda_idx] %in% diploid_chroms
+        } else {
+            diploid_mask = !meta_loh[valid_lambda_idx] & meta_cnv_state[valid_lambda_idx] %in% ref_states
+        }
+        
+        cnv_mask = meta_cnv_state[valid_lambda_idx] != 'neu'
+        cnv_local_idx = which(cnv_mask)
+        
+        # Pre-compute group structure for CNV genes
+        if (length(cnv_local_idx) > 0) {
+            cnv_CHROM = meta_CHROM[valid_lambda_idx][cnv_local_idx]
+            cnv_seg = meta_seg[valid_lambda_idx][cnv_local_idx]
+            cnv_state = meta_cnv_state[valid_lambda_idx][cnv_local_idx]
+            
+            # Create group keys and find unique groups
+            group_key = paste(cnv_CHROM, cnv_seg, cnv_state, sep = "|")
+            unique_groups = unique(group_key)
+            
+            group_idx = lapply(unique_groups, function(g) which(group_key == g))
+            
+            # Parse group info
+            group_parts = strsplit(unique_groups, "|", fixed = TRUE)
+            group_info = data.frame(
+                CHROM = sapply(group_parts, `[`, 1),
+                seg = sapply(group_parts, `[`, 2),
+                cnv_state = sapply(group_parts, `[`, 3),
+                stringsAsFactors = FALSE
+            )
+        } else {
+            group_idx = list()
+            group_info = data.frame(CHROM = character(0), seg = character(0), 
+                                    cnv_state = character(0), stringsAsFactors = FALSE)
+        }
+        
+        list(
+            lambda_ref = lambda_ref_vec,
+            valid_lambda_idx = valid_lambda_idx,
+            diploid_mask = diploid_mask,
+            cnv_local_idx = cnv_local_idx,
+            group_idx = group_idx,
+            group_info = group_info
+        )
     })
     
-    # Group cells by reference for potential batching benefits
-    cells_by_ref = split(cells, sc_refs[cells])
-
-    log_message(glue('Computing expression posteriors for {length(cells)} cells ({ncores} cores) ...'), verbose = verbose)
+    log_message(glue('Computing expression posteriors for {n_cells} cells ({ncores} cores) ...'), verbose = verbose)
     start_time <- Sys.time()
     
-    # Process cells grouped by reference - cells with same ref share lambda_ref lookup
+    # Split cells into ncores batches for efficient parallelization
+    batch_size = ceiling(n_cells / ncores)
+    cell_batches = split(cells, ceiling(seq_along(cells) / batch_size))
+    
+    # Process batches in parallel - each batch processes multiple cells sequentially
     results = mclapply(
-        names(cells_by_ref),
+        cell_batches,
         mc.cores = ncores,
-        function(ref) {
-            ref_cells = cells_by_ref[[ref]]
-            lambda_ref_vec = lambda_ref_cache[[ref]]
+        function(batch_cells) {
+            batch_results = vector("list", length(batch_cells))
             
-            # Process all cells that share this reference
-            lapply(ref_cells, function(cell) {
-                # Extract counts efficiently from sparse matrix
+            for (i in seq_along(batch_cells)) {
+                cell = batch_cells[i]
+                ref = sc_refs[cell]
+                precomp = ref_precomputed[[ref]]
+                
+                # Extract counts for valid genes only
                 cell_counts = exp_sc$counts[, cell, drop = TRUE]
                 cell_total = cell_totals[cell]
                 
-                # Build data frame directly with pre-computed lambda_ref
-                Y_obs = as.numeric(cell_counts)
-                lambda_obs = Y_obs / cell_total
+                # Get Y_obs for valid lambda genes
+                Y_obs_valid = as.numeric(cell_counts[precomp$valid_lambda_idx])
+                lambda_ref_valid = precomp$lambda_ref[precomp$valid_lambda_idx]
                 
-                exp_sc_cell = data.frame(
-                    metadata_df,
-                    Y_obs = Y_obs,
-                    lambda_ref = lambda_ref_vec,
-                    lambda_obs = lambda_obs,
-                    logFC = log2(lambda_obs / lambda_ref_vec),
-                    stringsAsFactors = FALSE
-                )
+                # Further filter to non-NA Y_obs
+                non_na_mask = !is.na(Y_obs_valid)
+                Y_obs_filtered = Y_obs_valid[non_na_mask]
+                lambda_ref_filtered = lambda_ref_valid[non_na_mask]
+                diploid_mask_filtered = precomp$diploid_mask[non_na_mask]
                 
-                res = get_exp_likelihoods(
-                    exp_sc_cell,
-                    use_loh = use_loh,
-                    diploid_chroms = diploid_chroms
-                )
-                res$cell = cell
-                res$ref = ref
-                res
-            })
+                # Map CNV local indices through the non_na filter
+                # cnv_local_idx refers to positions in valid_lambda space
+                # We need to map to positions in filtered space
+                non_na_indices = which(non_na_mask)
+                cnv_in_filtered = match(precomp$cnv_local_idx, non_na_indices)
+                cnv_in_filtered = cnv_in_filtered[!is.na(cnv_in_filtered)]
+                
+                if (length(cnv_in_filtered) == 0 || nrow(precomp$group_info) == 0) {
+                    # No CNV segments to process
+                    batch_results[[i]] = data.frame(
+                        CHROM = character(0), seg = character(0), cnv_state = character(0),
+                        n = integer(0), phi_mle = numeric(0),
+                        l11 = numeric(0), l20 = numeric(0), l10 = numeric(0),
+                        l21 = numeric(0), l31 = numeric(0), l22 = numeric(0),
+                        l32 = numeric(0), l00 = numeric(0), mu = numeric(0), sigma = numeric(0),
+                        cell = character(0), ref = character(0),
+                        stringsAsFactors = FALSE
+                    )
+                    next
+                }
+                
+                depth_obs = sum(Y_obs_filtered)
+                
+                # Fit mu/sigma on diploid genes
+                Y_diploid = Y_obs_filtered[diploid_mask_filtered]
+                lambda_diploid = lambda_ref_filtered[diploid_mask_filtered]
+                
+                if (length(Y_diploid) == 0) {
+                    # Fallback if no diploid genes
+                    mu = 0
+                    sigma = 1
+                } else {
+                    fit = fit_lnpois_cpp(Y_diploid, lambda_diploid, depth_obs)
+                    mu = fit[1]
+                    sigma = fit[2]
+                }
+                
+                # Compute likelihoods for each segment group
+                n_groups = nrow(precomp$group_info)
+                n_vec = integer(n_groups)
+                phi_mle_vec = numeric(n_groups)
+                l11_vec = numeric(n_groups)
+                l10_vec = numeric(n_groups)
+                l21_vec = numeric(n_groups)
+                l31_vec = numeric(n_groups)
+                l32_vec = numeric(n_groups)
+                l00_vec = numeric(n_groups)
+                valid_groups = logical(n_groups)
+                
+                # For each group, find which of its original indices survived the NA filter
+                for (g in seq_len(n_groups)) {
+                    # group_idx contains indices into cnv_local_idx (1, 2, 3, ...)
+                    # cnv_local_idx contains indices into valid_lambda space
+                    cnv_subset_idx = precomp$group_idx[[g]]
+                    valid_lambda_positions = precomp$cnv_local_idx[cnv_subset_idx]
+                    # Map to non_na filtered space
+                    mapped_idx = match(valid_lambda_positions, non_na_indices)
+                    mapped_idx = mapped_idx[!is.na(mapped_idx)]
+                    
+                    if (length(mapped_idx) == 0) {
+                        valid_groups[g] = FALSE
+                        next
+                    }
+                    
+                    valid_groups[g] = TRUE
+                    Y = Y_obs_filtered[mapped_idx]
+                    lref = lambda_ref_filtered[mapped_idx]
+                    
+                    n_vec[g] = length(mapped_idx)
+                    phi_mle_vec[g] = calc_phi_mle_lnpois(Y, lref, depth_obs, mu, sigma, lower = 0.1, upper = 10)
+                    l11_vec[g] = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 1)
+                    l10_vec[g] = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 0.5)
+                    l21_vec[g] = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 1.5)
+                    l31_vec[g] = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 2)
+                    l32_vec[g] = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 2.5)
+                    l00_vec[g] = l_lnpois(Y, lref, depth_obs, mu, sigma, phi = 0.25)
+                }
+                
+                # Build result for valid groups only
+                if (any(valid_groups)) {
+                    batch_results[[i]] = data.frame(
+                        CHROM = precomp$group_info$CHROM[valid_groups],
+                        seg = precomp$group_info$seg[valid_groups],
+                        cnv_state = precomp$group_info$cnv_state[valid_groups],
+                        n = n_vec[valid_groups],
+                        phi_mle = phi_mle_vec[valid_groups],
+                        l11 = l11_vec[valid_groups],
+                        l20 = l11_vec[valid_groups],
+                        l10 = l10_vec[valid_groups],
+                        l21 = l21_vec[valid_groups],
+                        l31 = l31_vec[valid_groups],
+                        l22 = l31_vec[valid_groups],
+                        l32 = l32_vec[valid_groups],
+                        l00 = l00_vec[valid_groups],
+                        mu = mu,
+                        sigma = sigma,
+                        cell = cell,
+                        ref = ref,
+                        stringsAsFactors = FALSE
+                    )
+                } else {
+                    batch_results[[i]] = data.frame(
+                        CHROM = character(0), seg = character(0), cnv_state = character(0),
+                        n = integer(0), phi_mle = numeric(0),
+                        l11 = numeric(0), l20 = numeric(0), l10 = numeric(0),
+                        l21 = numeric(0), l31 = numeric(0), l22 = numeric(0),
+                        l32 = numeric(0), l00 = numeric(0), mu = numeric(0), sigma = numeric(0),
+                        cell = character(0), ref = character(0),
+                        stringsAsFactors = FALSE
+                    )
+                }
+            }
+            
+            batch_results
         }
     )
     
-    # Flatten the nested list structure (list of lists -> single list)
+    # Flatten: list of batches -> list of cell results
     results = unlist(results, recursive = FALSE)
 
     elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
