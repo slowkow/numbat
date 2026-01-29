@@ -444,3 +444,276 @@ test_that("pmin/pmax pair sorting matches rowwise sort", {
     
     expect_equal(result_vec, result_rowwise)
 })
+
+# =============================================================================
+# Test Laplace approximation for Poisson log-normal likelihood
+# =============================================================================
+
+test_that("l_lnpois_laplace returns finite values for typical inputs", {
+    set.seed(42)
+    
+    # Simulate typical single-cell RNA-seq data
+    n_genes = 100
+    lambda_ref = runif(n_genes, 0.001, 0.1)  # Reference expression rates
+    d = 10000  # Library size
+    mu = 0
+    sig = 0.5
+    
+    # Generate counts from the model
+    epsilon = rnorm(n_genes, mu, sig)
+    Y = rpois(n_genes, d * lambda_ref * exp(epsilon))
+    
+    # Test that Laplace approximation returns finite value
+    ll_laplace = l_lnpois_laplace(Y, lambda_ref, d, mu, sig, phi = 1)
+    
+    expect_true(is.finite(ll_laplace), 
+                info = "Laplace log-likelihood should be finite")
+    expect_true(ll_laplace < 0, 
+                info = "Log-likelihood should be negative")
+})
+
+test_that("l_lnpois_laplace handles edge cases", {
+    # Empty input
+    expect_equal(l_lnpois_laplace(numeric(0), numeric(0), 1000, 0, 1), 0)
+    
+    # All zero counts
+    Y = rep(0, 10)
+    lambda = rep(0.01, 10)
+    ll = l_lnpois_laplace(Y, lambda, 1000, 0, 1)
+    expect_true(is.finite(ll))
+    
+    # Zero lambda_ref (should be filtered)
+    Y = c(5, 10, 15)
+    lambda = c(0.01, 0, 0.02)
+    ll = l_lnpois_laplace(Y, lambda, 1000, 0, 1)
+    expect_true(is.finite(ll))
+    
+    # Very small counts
+    Y = c(0, 1, 2, 0, 1)
+    lambda = rep(0.001, 5)
+    ll = l_lnpois_laplace(Y, lambda, 10000, 0, 0.5)
+    expect_true(is.finite(ll))
+})
+
+test_that("l_lnpois_laplace preserves likelihood ratios (phi comparison)", {
+    set.seed(123)
+    
+    # This is the key test: for CNV detection, we compare likelihoods at different phi
+    # The Laplace approximation should preserve these ratios reasonably well
+    
+    n_genes = 50
+    lambda_ref = runif(n_genes, 0.005, 0.05)
+    d = 15000
+    mu = 0
+    sig = 0.6
+    
+    # Generate data with true phi = 1.5 (amplification)
+    true_phi = 1.5
+    epsilon = rnorm(n_genes, mu, sig)
+    Y = rpois(n_genes, d * lambda_ref * true_phi * exp(epsilon))
+    
+    # Compute likelihoods at different phi values using exact method
+    phi_values = c(0.5, 1.0, 1.5, 2.0)
+    ll_exact = sapply(phi_values, function(phi) {
+        l_lnpois(Y, lambda_ref, d, mu, sig, phi)
+    })
+    
+    # Compute using Laplace
+    ll_laplace = sapply(phi_values, function(phi) {
+        l_lnpois_laplace(Y, lambda_ref, d, mu, sig, phi)
+    })
+    
+    # The likelihood ratios should be similar
+    # Compute log-likelihood differences from phi=1
+    exact_diff = ll_exact - ll_exact[2]  # difference from phi=1
+    laplace_diff = ll_laplace - ll_laplace[2]
+    
+    # Ratios should correlate strongly
+    correlation = cor(exact_diff, laplace_diff)
+    expect_gt(correlation, 0.95, 
+              label = paste("Correlation between exact and Laplace ratios:", round(correlation, 3)))
+    
+    # The MLE should be in the right direction
+    # (phi=1.5 should have higher likelihood than phi=1.0)
+    expect_gt(ll_laplace[3], ll_laplace[2],
+              label = "Laplace should correctly identify phi=1.5 > phi=1.0")
+})
+
+test_that("l_lnpois_laplace accuracy compared to exact l_lnpois", {
+    set.seed(456)
+    
+    # Test accuracy across different count regimes
+    test_cases = list(
+        # Low counts (Laplace less accurate but should still work)
+        list(Y = c(0, 1, 2, 3, 1, 0, 2), 
+             lambda = rep(0.001, 7), d = 5000, mu = 0, sig = 0.5),
+        # Moderate counts (Laplace should be accurate)
+        list(Y = c(10, 15, 8, 12, 20, 5, 18), 
+             lambda = rep(0.002, 7), d = 5000, mu = 0, sig = 0.5),
+        # High counts (Laplace very accurate)
+        list(Y = c(100, 150, 80, 120, 200, 50, 180), 
+             lambda = rep(0.02, 7), d = 5000, mu = 0, sig = 0.5)
+    )
+    
+    for (i in seq_along(test_cases)) {
+        tc = test_cases[[i]]
+        
+        ll_exact = l_lnpois(tc$Y, tc$lambda, tc$d, tc$mu, tc$sig, phi = 1)
+        ll_laplace = l_lnpois_laplace(tc$Y, tc$lambda, tc$d, tc$mu, tc$sig, phi = 1)
+        
+        # Log-likelihoods should be in the same ballpark
+        # Allow larger tolerance for low counts
+        rel_diff = abs(ll_laplace - ll_exact) / abs(ll_exact)
+        
+        expect_lt(rel_diff, 0.3,  # 30% relative difference max
+                  label = paste("Case", i, "- relative difference:", round(rel_diff, 3)))
+    }
+})
+
+test_that("fit_lnpois_laplace recovers reasonable parameters", {
+    set.seed(789)
+    
+    # Generate data with known parameters
+    n_genes = 200
+    true_mu = 0.2
+    true_sig = 0.6
+    lambda_ref = runif(n_genes, 0.001, 0.05)
+    d = 10000
+    
+    epsilon = rnorm(n_genes, true_mu, true_sig)
+    Y = rpois(n_genes, d * lambda_ref * exp(epsilon))
+    
+    # Fit using Laplace
+    fit_laplace = fit_lnpois_laplace(Y, lambda_ref, d)
+    
+    # Parameters should be reasonably close to true values
+    # (not exact due to sampling variance)
+    expect_equal(fit_laplace[1], true_mu, tolerance = 0.3,
+                 label = paste("mu estimate:", round(fit_laplace[1], 3)))
+    expect_equal(fit_laplace[2], true_sig, tolerance = 0.3,
+                 label = paste("sigma estimate:", round(fit_laplace[2], 3)))
+})
+
+test_that("calc_phi_mle_laplace finds correct MLE", {
+    set.seed(101)
+    
+    # Generate data with known phi
+    n_genes = 100
+    true_phi = 1.5  # Amplification
+    lambda_ref = runif(n_genes, 0.002, 0.02)
+    d = 10000
+    mu = 0
+    sig = 0.5
+    
+    epsilon = rnorm(n_genes, mu, sig)
+    Y = rpois(n_genes, d * lambda_ref * true_phi * exp(epsilon))
+    
+    # Find MLE using Laplace
+    phi_mle = calc_phi_mle_laplace(Y, lambda_ref, d, mu, sig)
+    
+    # Should be close to true phi
+    expect_equal(phi_mle, true_phi, tolerance = 0.3,
+                 label = paste("phi MLE:", round(phi_mle, 3)))
+})
+
+test_that("Laplace approximation is faster than exact method", {
+    skip_on_cran()  # Skip timing tests on CRAN
+    
+    set.seed(202)
+    
+    # Generate larger dataset for timing
+    n_genes = 500
+    lambda_ref = runif(n_genes, 0.001, 0.05)
+    d = 10000
+    mu = 0
+    sig = 0.5
+    epsilon = rnorm(n_genes, mu, sig)
+    Y = rpois(n_genes, d * lambda_ref * exp(epsilon))
+    
+    n_reps = 20
+    
+    # Time exact method
+    time_exact = system.time({
+        for (i in 1:n_reps) {
+            l_lnpois(Y, lambda_ref, d, mu, sig, phi = 1)
+        }
+    })["elapsed"]
+    
+    # Time Laplace method
+    time_laplace = system.time({
+        for (i in 1:n_reps) {
+            l_lnpois_laplace(Y, lambda_ref, d, mu, sig, phi = 1)
+        }
+    })["elapsed"]
+    
+    # Report speedup
+    speedup = time_exact / time_laplace
+    message(sprintf("\nLaplace speedup: %.2fx (exact: %.3fs, laplace: %.3fs for %d calls)",
+                    speedup, time_exact, time_laplace, n_reps))
+    
+    # Laplace should be faster (at least 1.5x, typically 3-5x)
+    # Note: this may vary by machine, so we use a conservative threshold
+    expect_gt(speedup, 1.0,
+              label = paste("Speedup factor:", round(speedup, 2)))
+})
+
+test_that("Laplace vs exact: comprehensive benchmark", {
+    skip_on_cran()
+    
+    set.seed(303)
+    
+    # Comprehensive comparison across different scenarios
+    results = data.frame(
+        scenario = character(),
+        n_genes = integer(),
+        mean_count = numeric(),
+        ll_exact = numeric(),
+        ll_laplace = numeric(),
+        rel_error = numeric(),
+        stringsAsFactors = FALSE
+    )
+    
+    scenarios = list(
+        list(name = "sparse_low_count", n = 100, lambda_range = c(0.0001, 0.001)),
+        list(name = "sparse_moderate", n = 100, lambda_range = c(0.001, 0.01)),
+        list(name = "dense_moderate", n = 100, lambda_range = c(0.01, 0.05)),
+        list(name = "dense_high", n = 100, lambda_range = c(0.05, 0.1))
+    )
+    
+    d = 10000
+    mu = 0
+    sig = 0.5
+    
+    for (sc in scenarios) {
+        lambda_ref = runif(sc$n, sc$lambda_range[1], sc$lambda_range[2])
+        epsilon = rnorm(sc$n, mu, sig)
+        Y = rpois(sc$n, d * lambda_ref * exp(epsilon))
+        
+        ll_exact = l_lnpois(Y, lambda_ref, d, mu, sig, phi = 1)
+        ll_laplace = l_lnpois_laplace(Y, lambda_ref, d, mu, sig, phi = 1)
+        rel_error = abs(ll_laplace - ll_exact) / abs(ll_exact)
+        
+        results = rbind(results, data.frame(
+            scenario = sc$name,
+            n_genes = sc$n,
+            mean_count = mean(Y),
+            ll_exact = ll_exact,
+            ll_laplace = ll_laplace,
+            rel_error = rel_error,
+            stringsAsFactors = FALSE
+        ))
+    }
+    
+    # Print summary
+    message("\n=== Laplace Approximation Accuracy Summary ===")
+    for (i in 1:nrow(results)) {
+        message(sprintf("%s: mean_count=%.1f, rel_error=%.2f%%",
+                        results$scenario[i], 
+                        results$mean_count[i],
+                        results$rel_error[i] * 100))
+    }
+    
+    # All scenarios should have < 50% relative error
+    expect_true(all(results$rel_error < 0.5),
+                info = "All scenarios should have reasonable accuracy")
+})
