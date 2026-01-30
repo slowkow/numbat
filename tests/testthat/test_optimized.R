@@ -630,7 +630,7 @@ test_that("Laplace approximation is faster than exact method", {
     epsilon = rnorm(n_genes, mu, sig)
     Y = rpois(n_genes, d * lambda_ref * exp(epsilon))
     
-    n_reps = 20
+    n_reps = 200
     
     # Time exact method
     time_exact = system.time({
