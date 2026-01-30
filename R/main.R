@@ -1719,17 +1719,15 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
                     
                     n_vec[g] = length(mapped_idx)
                     
-                    # Use C++ batch computation for ~2x additional speedup
-                    # Computes all 6 phi likelihoods in single pass through data
-                    phi_mle_vec[g] = calc_phi_mle_rcpp(Y, lref, depth_obs, mu, sigma, lower = 0.1, upper = 10)
-                    lls = l_lnpois_batch_rcpp(Y, lref, depth_obs, mu, sigma, 
-                                              c(1.0, 0.5, 1.5, 2.0, 2.5, 0.25))
-                    l11_vec[g] = lls[1]
-                    l10_vec[g] = lls[2]
-                    l21_vec[g] = lls[3]
-                    l31_vec[g] = lls[4]
-                    l32_vec[g] = lls[5]
-                    l00_vec[g] = lls[6]
+                    # Use pure R Laplace - avoids R↔C++ marshalling overhead
+                    # which can dominate when called hundreds of thousands of times
+                    phi_mle_vec[g] = calc_phi_mle_laplace(Y, lref, depth_obs, mu, sigma, lower = 0.1, upper = 10)
+                    l11_vec[g] = l_lnpois_laplace(Y, lref, depth_obs, mu, sigma, phi = 1)
+                    l10_vec[g] = l_lnpois_laplace(Y, lref, depth_obs, mu, sigma, phi = 0.5)
+                    l21_vec[g] = l_lnpois_laplace(Y, lref, depth_obs, mu, sigma, phi = 1.5)
+                    l31_vec[g] = l_lnpois_laplace(Y, lref, depth_obs, mu, sigma, phi = 2)
+                    l32_vec[g] = l_lnpois_laplace(Y, lref, depth_obs, mu, sigma, phi = 2.5)
+                    l00_vec[g] = l_lnpois_laplace(Y, lref, depth_obs, mu, sigma, phi = 0.25)
                 }
                 
                 # Build result for valid groups only
