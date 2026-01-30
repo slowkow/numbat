@@ -809,7 +809,7 @@ test_that("C++ functions are faster than R versions", {
     mu = 0
     sig = 0.5
     
-    n_reps = 50
+    n_reps = 50000
     
     # Time R Laplace
     time_r = system.time({
