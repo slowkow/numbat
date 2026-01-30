@@ -19,6 +19,7 @@ using namespace arma;
 // ============================================================================
 
 // Laplace approximation for log-likelihood of a single gene
+// NOTE: Uses std::lgamma instead of Rf_lgammafn for thread safety!
 inline double laplace_single_gene(double y, double rate, double mu, double sig2,
                                    double prior_norm, int n_iter = 5) {
     if (rate <= 0) return 0.0;
@@ -46,8 +47,8 @@ inline double laplace_single_gene(double y, double rate, double mu, double sig2,
     double abs_f_double_prime = rate * exp_eps + 1.0 / sig2;
     double laplace_correction = 0.5 * (std::log(2.0 * M_PI) - std::log(abs_f_double_prime));
     
-    // Factorial term
-    double factorial_term = -Rf_lgammafn(y + 1.0);
+    // Factorial term - use std::lgamma for thread safety (not Rf_lgammafn!)
+    double factorial_term = -std::lgamma(y + 1.0);
     
     return f_at_mode + laplace_correction + prior_norm + factorial_term;
 }
@@ -240,6 +241,16 @@ arma::mat compute_exp_posteriors_bulk(
     
     std::vector<std::vector<double>> thread_results(max_threads);
     
+    // PRE-EXTRACT sparse matrix data BEFORE OpenMP region for thread safety
+    // Armadillo sparse column iteration may not be fully thread-safe
+    std::vector<std::vector<std::pair<int, double>>> cell_sparse_data(n_cells);
+    for (int cell = 0; cell < n_cells; cell++) {
+        for (arma::sp_mat::const_col_iterator it = counts.begin_col(cell);
+             it != counts.end_col(cell); ++it) {
+            cell_sparse_data[cell].push_back(std::make_pair((int)it.row(), (double)(*it)));
+        }
+    }
+    
     // Parallel loop over cells
     #ifdef _OPENMP
     #pragma omp parallel
@@ -282,14 +293,13 @@ arma::mat compute_exp_posteriors_bulk(
             int valid_len = valid_idx_lengths[ref];
             if (valid_len == 0) continue;
             
-            // Extract cell counts from sparse matrix
             // Reset cell_counts to zero
             std::fill(cell_counts.begin(), cell_counts.end(), 0.0);
             
-            // Sparse column extraction
-            for (arma::sp_mat::const_col_iterator it = counts.begin_col(cell);
-                 it != counts.end_col(cell); ++it) {
-                cell_counts[it.row()] = (*it);
+            // Use pre-extracted sparse data (thread-safe)
+            const std::vector<std::pair<int, double>>& sparse_entries = cell_sparse_data[cell];
+            for (size_t i = 0; i < sparse_entries.size(); i++) {
+                cell_counts[sparse_entries[i].first] = sparse_entries[i].second;
             }
             
             // Compute depth (total counts)
