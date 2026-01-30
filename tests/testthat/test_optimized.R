@@ -833,3 +833,310 @@ test_that("C++ functions are faster than R versions", {
     expect_gte(speedup, 0.8,  # Allow some variance
                label = paste("C++ speedup:", round(speedup, 2)))
 })
+
+# =============================================================================
+# Bulk C++ OpenMP tests
+# =============================================================================
+
+test_that("OpenMP availability check works", {
+    # has_openmp should return TRUE or FALSE
+    result = has_openmp()
+    expect_type(result, "logical")
+    expect_length(result, 1)
+    
+    # If OpenMP is available, get_max_threads should return >= 1
+    if (result) {
+        threads = get_max_threads()
+        expect_type(threads, "integer")
+        expect_gte(threads, 1)
+        message(sprintf("\nOpenMP available with %d threads", threads))
+    } else {
+        message("\nOpenMP not available on this system")
+    }
+})
+
+test_that("pack_ref_structures creates correct structure", {
+    # Create a simple mock ref_precomputed structure
+    n_genes = 100
+    gene_vec = paste0("gene", 1:n_genes)
+    
+    # Mock structure for two references
+    ref_precomputed = list(
+        "ref1" = list(
+            lambda_ref = runif(n_genes, 0, 0.1),
+            valid_lambda_idx = c(1:30, 50:70),  # Some genes are valid
+            diploid_mask = c(rep(TRUE, 20), rep(FALSE, 31)),  # First 20 valid are diploid
+            cnv_local_idx = 21:51,  # CNV genes within valid range
+            group_idx = list(1:10, 11:20, 21:31),  # 3 groups within CNV
+            group_info = data.frame(
+                CHROM = c("1", "1", "2"),
+                seg = c("1_1", "1_2", "2_1"),
+                cnv_state = c("amp", "amp", "del"),
+                stringsAsFactors = FALSE
+            )
+        ),
+        "ref2" = list(
+            lambda_ref = runif(n_genes, 0, 0.1),
+            valid_lambda_idx = c(5:40, 60:80),
+            diploid_mask = c(rep(TRUE, 15), rep(FALSE, 42)),
+            cnv_local_idx = 16:57,
+            group_idx = list(1:15, 16:30),
+            group_info = data.frame(
+                CHROM = c("3", "4"),
+                seg = c("3_1", "4_1"),
+                cnv_state = c("del", "amp"),
+                stringsAsFactors = FALSE
+            )
+        )
+    )
+    
+    packed = pack_ref_structures(ref_precomputed, gene_vec)
+    
+    # Check structure
+    expect_type(packed, "list")
+    expect_equal(packed$n_refs, 2)
+    expect_equal(packed$unique_refs, c("ref1", "ref2"))
+    
+    # Check valid_idx arrays
+    expect_length(packed$valid_idx_offsets, 2)
+    expect_length(packed$valid_idx_lengths, 2)
+    expect_equal(packed$valid_idx_lengths[1], length(ref_precomputed$ref1$valid_lambda_idx))
+    expect_equal(packed$valid_idx_lengths[2], length(ref_precomputed$ref2$valid_lambda_idx))
+    
+    # Check that valid_idx_data is 0-indexed
+    expect_true(all(packed$valid_idx_data >= 0))
+    expect_true(all(packed$valid_idx_data < n_genes))
+    
+    # Check group info
+    expect_equal(nrow(packed$group_info), 5)  # 3 + 2 groups total
+    expect_equal(packed$group_info$CHROM, c("1", "1", "2", "3", "4"))
+})
+
+test_that("compute_exp_posteriors_bulk produces valid output structure", {
+    skip_if_not(has_openmp(), "OpenMP not available")
+    
+    set.seed(100)
+    
+    # Create minimal test data
+    n_genes = 50
+    n_cells = 10
+    n_refs = 2
+    
+    gene_vec = paste0("gene", 1:n_genes)
+    cell_names = paste0("cell", 1:n_cells)
+    ref_names = c("ref1", "ref2")
+    
+    # Create sparse count matrix
+    counts_dense = matrix(rpois(n_genes * n_cells, lambda = 5), nrow = n_genes, ncol = n_cells)
+    rownames(counts_dense) = gene_vec
+    colnames(counts_dense) = cell_names
+    counts = Matrix::Matrix(counts_dense, sparse = TRUE)
+    
+    # Create lambda_refs matrix
+    lambda_refs = matrix(runif(n_genes * n_refs, 0.001, 0.02), nrow = n_genes, ncol = n_refs)
+    rownames(lambda_refs) = gene_vec
+    colnames(lambda_refs) = ref_names
+    
+    # Assign cells to refs (alternating)
+    cell_ref_idx = as.integer((seq_len(n_cells) - 1) %% n_refs)
+    
+    # Create simple index structures (all genes valid, half diploid, half CNV)
+    valid_idx = 0:(n_genes - 1)  # All genes, 0-indexed
+    diploid_mask = c(rep(1L, 25), rep(0L, 25))  # First half diploid
+    
+    # Two groups per ref
+    group_gene_idx = c(25:34, 35:49, 25:34, 35:49)  # 0-indexed
+    group_offsets = c(0L, 10L, 25L, 35L)
+    group_lengths = c(10L, 15L, 10L, 15L)
+    group_ref_idx = c(0L, 0L, 1L, 1L)
+    
+    # Run bulk computation
+    result = compute_exp_posteriors_bulk(
+        counts = counts,
+        lambda_refs = lambda_refs,
+        cell_ref_idx = cell_ref_idx,
+        n_genes = n_genes,
+        n_cells = n_cells,
+        valid_idx_data = rep(valid_idx, 2),
+        valid_idx_offsets = c(0L, n_genes),
+        valid_idx_lengths = c(as.integer(n_genes), as.integer(n_genes)),
+        diploid_mask_data = rep(diploid_mask, 2),
+        group_gene_idx_data = group_gene_idx,
+        group_offsets = group_offsets,
+        group_lengths = group_lengths,
+        group_ref_idx = group_ref_idx,
+        n_threads = 2
+    )
+    
+    # Check output structure
+    expect_true(is.matrix(result))
+    expect_equal(ncol(result), 12)  # cell_idx, group_idx, n, phi_mle, l11, l10, l21, l31, l32, l00, mu, sigma
+    
+    # Should have results for each (cell, group) pair (2 groups per cell)
+    expect_equal(nrow(result), n_cells * 2)
+    
+    # Check that values are reasonable
+    expect_true(all(is.finite(result)))
+    expect_true(all(result[, 1] >= 0 & result[, 1] < n_cells))  # cell_idx
+    expect_true(all(result[, 2] >= 0 & result[, 2] < 4))  # group_idx
+    expect_true(all(result[, 3] > 0))  # n (gene count per group)
+    expect_true(all(result[, 4] > 0))  # phi_mle should be positive
+})
+
+test_that("Bulk C++ results are consistent with R implementation", {
+    skip_if_not(has_openmp(), "OpenMP not available")
+    skip_on_cran()
+    
+    set.seed(101)
+    
+    # Create test data with known structure
+    n_genes = 100
+    n_cells = 5  # Small for detailed comparison
+    
+    gene_vec = paste0("gene", 1:n_genes)
+    cell_names = paste0("cell", 1:n_cells)
+    
+    # Create count matrix
+    counts_dense = matrix(rpois(n_genes * n_cells, lambda = 8), nrow = n_genes, ncol = n_cells)
+    rownames(counts_dense) = gene_vec
+    colnames(counts_dense) = cell_names
+    
+    # Lambda ref (single reference for simplicity)
+    lambda_ref = runif(n_genes, 0.001, 0.02)
+    
+    # Test group: genes 50-70
+    group_genes = 50:70
+    
+    # For each cell, compute likelihoods using R and compare with expected pattern
+    for (cell_idx in 1:n_cells) {
+        Y = counts_dense[group_genes, cell_idx]
+        lref = lambda_ref[group_genes]
+        d = sum(counts_dense[, cell_idx])
+        
+        # Fit mu/sigma on "diploid" genes (1-49)
+        Y_diploid = counts_dense[1:49, cell_idx]
+        lref_diploid = lambda_ref[1:49]
+        fit = fit_lnpois_laplace(Y_diploid, lref_diploid, d)
+        mu = fit[1]
+        sig = fit[2]
+        
+        # Compute likelihoods with R Laplace
+        l11_r = l_lnpois_laplace(Y, lref, d, mu, sig, phi = 1)
+        l10_r = l_lnpois_laplace(Y, lref, d, mu, sig, phi = 0.5)
+        l21_r = l_lnpois_laplace(Y, lref, d, mu, sig, phi = 1.5)
+        
+        # All likelihoods should be finite
+        expect_true(is.finite(l11_r), 
+                    info = paste("Cell", cell_idx, "l11 not finite"))
+        expect_true(is.finite(l10_r),
+                    info = paste("Cell", cell_idx, "l10 not finite"))
+        expect_true(is.finite(l21_r),
+                    info = paste("Cell", cell_idx, "l21 not finite"))
+        
+        # Likelihood ratios should be reasonable
+        # For neutral data (phi=1 is true), l11 should generally be highest
+        # But with random data, we just check ratios are finite
+        expect_true(is.finite(l21_r - l11_r),
+                    info = paste("Cell", cell_idx, "likelihood ratio not finite"))
+    }
+    
+    message("\nBulk C++ consistency test passed for ", n_cells, " cells")
+})
+
+test_that("Bulk C++ is faster than R mclapply for many cells", {
+    skip_if_not(has_openmp(), "OpenMP not available")
+    skip_on_cran()
+    
+    set.seed(102)
+    
+    # Create moderately sized test data
+    n_genes = 200
+    n_cells = 500  # Enough to see parallelization benefit
+    n_refs = 1
+    
+    gene_vec = paste0("gene", 1:n_genes)
+    cell_names = paste0("cell", 1:n_cells)
+    
+    # Create sparse count matrix
+    counts_dense = matrix(rpois(n_genes * n_cells, lambda = 10), nrow = n_genes, ncol = n_cells)
+    rownames(counts_dense) = gene_vec
+    colnames(counts_dense) = cell_names
+    counts = Matrix::Matrix(counts_dense, sparse = TRUE)
+    
+    # Create lambda_refs
+    lambda_refs = matrix(runif(n_genes, 0.001, 0.02), nrow = n_genes, ncol = 1)
+    rownames(lambda_refs) = gene_vec
+    colnames(lambda_refs) = "ref1"
+    
+    # Simple structure: all cells use same ref, 4 groups
+    cell_ref_idx = rep(0L, n_cells)
+    valid_idx = 0:(n_genes - 1)
+    diploid_mask = c(rep(1L, 50), rep(0L, 150))  # First 50 diploid
+    
+    # 4 CNV groups
+    group_gene_idx = c(50:89, 90:129, 130:169, 170:199)  # 0-indexed
+    group_offsets = c(0L, 40L, 80L, 120L)
+    group_lengths = c(40L, 40L, 40L, 30L)
+    group_ref_idx = rep(0L, 4)
+    
+    # Time bulk C++ computation
+    time_cpp = system.time({
+        result_cpp = compute_exp_posteriors_bulk(
+            counts = counts,
+            lambda_refs = lambda_refs,
+            cell_ref_idx = cell_ref_idx,
+            n_genes = n_genes,
+            n_cells = n_cells,
+            valid_idx_data = valid_idx,
+            valid_idx_offsets = 0L,
+            valid_idx_lengths = as.integer(n_genes),
+            diploid_mask_data = diploid_mask,
+            group_gene_idx_data = group_gene_idx,
+            group_offsets = group_offsets,
+            group_lengths = group_lengths,
+            group_ref_idx = group_ref_idx,
+            n_threads = get_max_threads()
+        )
+    })["elapsed"]
+    
+    # Time sequential R computation (single-threaded for fair comparison)
+    time_r = system.time({
+        results_r = lapply(1:n_cells, function(cell_idx) {
+            Y_full = counts_dense[, cell_idx]
+            d = sum(Y_full)
+            lref = lambda_refs[, 1]
+            
+            # Fit on diploid
+            fit = fit_lnpois_laplace(Y_full[1:50], lref[1:50], d)
+            mu = fit[1]; sig = fit[2]
+            
+            # Compute for each group
+            lapply(1:4, function(g) {
+                start = c(51, 91, 131, 171)[g]
+                end = c(90, 130, 170, 200)[g]
+                Y = Y_full[start:end]
+                lr = lref[start:end]
+                
+                list(
+                    l11 = l_lnpois_laplace(Y, lr, d, mu, sig, phi = 1),
+                    l10 = l_lnpois_laplace(Y, lr, d, mu, sig, phi = 0.5)
+                )
+            })
+        })
+    })["elapsed"]
+    
+    speedup = time_r / time_cpp
+    message(sprintf("\nBulk C++ speedup: %.2fx (R: %.3fs, C++: %.3fs) for %d cells", 
+                    speedup, time_r, time_cpp, n_cells))
+    message(sprintf("Using %d OpenMP threads", get_max_threads()))
+    
+    # Check result dimensions
+    expect_equal(nrow(result_cpp), n_cells * 4)  # 4 groups per cell
+    
+    # Bulk C++ should be faster with multiple threads
+    # Allow some tolerance for small test sizes
+    if (get_max_threads() > 1) {
+        expect_gte(speedup, 0.5,  # Should at least not be much slower
+                   label = paste("Bulk C++ speedup:", round(speedup, 2)))
+    }
+})

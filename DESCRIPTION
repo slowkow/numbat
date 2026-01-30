@@ -15,6 +15,7 @@ Imports:
     caTools,
     data.table,
     Rcpp (>= 1.0.0),
+    RcppArmadillo,
     dendextend,
     dplyr (>= 1.1.1),
     GenomicRanges,
@@ -55,7 +56,9 @@ Suggests:
     knitr,
     testthat (>= 3.0.0),
 LinkingTo:
-    Rcpp
+    Rcpp,
+    RcppArmadillo
+SystemRequirements: GNU make, C++11
 Config/testthat/edition: 3
 NeedsCompilation: yes
 Author: Teng Gao [cre, aut], Ruslan Soldatov [aut], Hirak Sarkar [aut], Evan Biederstedt [aut], Peter Kharchenko [aut]
