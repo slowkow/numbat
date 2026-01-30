@@ -66,6 +66,7 @@ coverage:
 
 # Clean build artifacts
 clean:
+    rm -rf src/*.o src/*.so
     rm -rf numbat_*.tar.gz
     rm -rf numbat.Rcheck
     rm -rf docs

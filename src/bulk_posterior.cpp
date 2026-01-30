@@ -196,6 +196,100 @@ arma::mat compute_exp_posteriors_bulk(
     int n_threads
 ) {
     int n_groups = group_offsets.n_elem;
+    int n_refs = lambda_refs.n_cols;
+    
+    // === VALIDATION: Check all array bounds before OpenMP region ===
+    // This helps identify data structure issues early
+    
+    // Validate counts matrix dimensions
+    if ((int)counts.n_rows != n_genes) {
+        Rcpp::stop("counts.n_rows (%d) != n_genes (%d)", (int)counts.n_rows, n_genes);
+    }
+    if ((int)counts.n_cols != n_cells) {
+        Rcpp::stop("counts.n_cols (%d) != n_cells (%d)", (int)counts.n_cols, n_cells);
+    }
+    
+    // Validate lambda_refs dimensions  
+    if ((int)lambda_refs.n_rows != n_genes) {
+        Rcpp::stop("lambda_refs.n_rows (%d) != n_genes (%d)", (int)lambda_refs.n_rows, n_genes);
+    }
+    
+    // Validate cell_ref_idx
+    if ((int)cell_ref_idx.n_elem != n_cells) {
+        Rcpp::stop("cell_ref_idx length (%d) != n_cells (%d)", (int)cell_ref_idx.n_elem, n_cells);
+    }
+    for (int i = 0; i < n_cells; i++) {
+        if (cell_ref_idx[i] < 0 || cell_ref_idx[i] >= n_refs) {
+            Rcpp::stop("cell_ref_idx[%d] = %d out of bounds [0, %d)", i, (int)cell_ref_idx[i], n_refs);
+        }
+    }
+    
+    // Validate valid_idx arrays
+    if ((int)valid_idx_offsets.n_elem != n_refs) {
+        Rcpp::stop("valid_idx_offsets length (%d) != n_refs (%d)", (int)valid_idx_offsets.n_elem, n_refs);
+    }
+    if ((int)valid_idx_lengths.n_elem != n_refs) {
+        Rcpp::stop("valid_idx_lengths length (%d) != n_refs (%d)", (int)valid_idx_lengths.n_elem, n_refs);
+    }
+    
+    int valid_idx_total = valid_idx_data.n_elem;
+    for (int r = 0; r < n_refs; r++) {
+        int offset = valid_idx_offsets[r];
+        int len = valid_idx_lengths[r];
+        if (offset < 0 || offset + len > valid_idx_total) {
+            Rcpp::stop("valid_idx for ref %d: offset=%d, len=%d exceeds data size %d", 
+                       r, offset, len, valid_idx_total);
+        }
+        // Check gene indices are in bounds
+        for (int i = 0; i < len; i++) {
+            int gene_idx = valid_idx_data[offset + i];
+            if (gene_idx < 0 || gene_idx >= n_genes) {
+                Rcpp::stop("valid_idx_data[%d] = %d out of gene bounds [0, %d)", 
+                           offset + i, gene_idx, n_genes);
+            }
+        }
+    }
+    
+    // Validate diploid_mask_data has same structure as valid_idx
+    if ((int)diploid_mask_data.n_elem != valid_idx_total) {
+        Rcpp::stop("diploid_mask_data length (%d) != valid_idx_data length (%d)", 
+                   (int)diploid_mask_data.n_elem, valid_idx_total);
+    }
+    
+    // Validate group arrays
+    if ((int)group_lengths.n_elem != n_groups) {
+        Rcpp::stop("group_lengths length (%d) != n_groups (%d)", (int)group_lengths.n_elem, n_groups);
+    }
+    if ((int)group_ref_idx.n_elem != n_groups) {
+        Rcpp::stop("group_ref_idx length (%d) != n_groups (%d)", (int)group_ref_idx.n_elem, n_groups);
+    }
+    
+    int group_gene_total = group_gene_idx_data.n_elem;
+    for (int g = 0; g < n_groups; g++) {
+        int offset = group_offsets[g];
+        int len = group_lengths[g];
+        int ref = group_ref_idx[g];
+        
+        if (ref < 0 || ref >= n_refs) {
+            Rcpp::stop("group_ref_idx[%d] = %d out of bounds [0, %d)", g, ref, n_refs);
+        }
+        if (offset < 0 || offset + len > group_gene_total) {
+            Rcpp::stop("group %d: offset=%d, len=%d exceeds data size %d", 
+                       g, offset, len, group_gene_total);
+        }
+        // Check gene indices are in bounds
+        for (int i = 0; i < len; i++) {
+            int gene_idx = group_gene_idx_data[offset + i];
+            if (gene_idx < 0 || gene_idx >= n_genes) {
+                Rcpp::stop("group_gene_idx_data[%d] = %d out of gene bounds [0, %d)", 
+                           offset + i, gene_idx, n_genes);
+            }
+        }
+    }
+    
+    Rcpp::Rcout << "Validation passed: n_cells=" << n_cells << ", n_genes=" << n_genes 
+                << ", n_refs=" << n_refs << ", n_groups=" << n_groups << std::endl;
+    Rcpp::Rcout.flush();
     
     // Pre-compute total cells per ref for thread-local work estimation
     // Not critical, but useful for debugging
@@ -210,8 +304,7 @@ arma::mat compute_exp_posteriors_bulk(
     // Estimate max results: each cell can have at most n_groups results
     // We'll use thread-local storage and combine later
     
-    // Count groups per ref
-    int n_refs = lambda_refs.n_cols;
+    // Count groups per ref (n_refs already validated above)
     std::vector<int> groups_per_ref(n_refs, 0);
     for (int g = 0; g < n_groups; g++) {
         int ref = group_ref_idx[g];
@@ -241,6 +334,9 @@ arma::mat compute_exp_posteriors_bulk(
     
     std::vector<std::vector<double>> thread_results(max_threads);
     
+    Rcpp::Rcout << "Checkpoint 1: Extracting sparse data for " << n_cells << " cells..." << std::endl;
+    Rcpp::Rcout.flush();
+    
     // PRE-EXTRACT sparse matrix data BEFORE OpenMP region for thread safety
     // Armadillo sparse column iteration may not be fully thread-safe
     std::vector<std::vector<std::pair<int, double>>> cell_sparse_data(n_cells);
@@ -251,9 +347,110 @@ arma::mat compute_exp_posteriors_bulk(
         }
     }
     
-    // Parallel loop over cells
+    Rcpp::Rcout << "Checkpoint 2: Sparse extraction done. Pre-extracting lambda_refs..." << std::endl;
+    Rcpp::Rcout.flush();
+    
+    // PRE-EXTRACT lambda_refs data for thread safety (avoid Armadillo calls in OpenMP)
+    std::vector<std::vector<double>> lambda_refs_data(n_refs);
+    for (int r = 0; r < n_refs; r++) {
+        lambda_refs_data[r].resize(n_genes);
+        const double* ptr = lambda_refs.colptr(r);
+        for (int g = 0; g < n_genes; g++) {
+            lambda_refs_data[r][g] = ptr[g];
+        }
+    }
+    
+    // Convert ALL Armadillo vectors to std::vectors for thread safety
+    // Armadillo's reference counting may not be thread-safe even for reads
+    Rcpp::Rcout << "Checkpoint 3: Converting Armadillo vectors to std::vectors..." << std::endl;
+    Rcpp::Rcout.flush();
+    
+    std::vector<int> cell_ref_idx_vec(n_cells);
+    for (int i = 0; i < n_cells; i++) {
+        cell_ref_idx_vec[i] = cell_ref_idx[i];
+    }
+    
+    std::vector<int> valid_idx_data_vec(valid_idx_data.n_elem);
+    for (size_t i = 0; i < valid_idx_data.n_elem; i++) {
+        valid_idx_data_vec[i] = valid_idx_data[i];
+    }
+    
+    std::vector<int> valid_idx_offsets_vec(n_refs);
+    std::vector<int> valid_idx_lengths_vec(n_refs);
+    for (int i = 0; i < n_refs; i++) {
+        valid_idx_offsets_vec[i] = valid_idx_offsets[i];
+        valid_idx_lengths_vec[i] = valid_idx_lengths[i];
+    }
+    
+    std::vector<int> diploid_mask_data_vec(diploid_mask_data.n_elem);
+    for (size_t i = 0; i < diploid_mask_data.n_elem; i++) {
+        diploid_mask_data_vec[i] = diploid_mask_data[i];
+    }
+    
+    std::vector<int> group_gene_idx_data_vec(group_gene_idx_data.n_elem);
+    for (size_t i = 0; i < group_gene_idx_data.n_elem; i++) {
+        group_gene_idx_data_vec[i] = group_gene_idx_data[i];
+    }
+    
+    std::vector<int> group_offsets_vec(n_groups);
+    std::vector<int> group_lengths_vec(n_groups);
+    std::vector<int> group_ref_idx_vec(n_groups);
+    for (int i = 0; i < n_groups; i++) {
+        group_offsets_vec[i] = group_offsets[i];
+        group_lengths_vec[i] = group_lengths[i];
+        group_ref_idx_vec[i] = group_ref_idx[i];
+    }
+    
+    Rcpp::Rcout << "Checkpoint 4: Starting OpenMP with " << max_threads << " threads..." << std::endl;
+    Rcpp::Rcout.flush();
+    
+    // DEBUG: Force single-threaded to test if OpenMP is the issue
+    bool use_openmp = (n_threads > 1 && max_threads > 1);
+    if (!use_openmp) {
+        Rcpp::Rcout << "Running single-threaded (OpenMP disabled)" << std::endl;
+    }
+    
+    // Force single-threaded if n_threads == 1 (for debugging)
+    if (n_threads == 1) {
+        use_openmp = false;
+        max_threads = 1;
+        Rcpp::Rcout << "Forcing single-threaded execution (n_threads=1)" << std::endl;
+        Rcpp::Rcout.flush();
+    }
+    
+    // Resize thread_results to actual max_threads (in case it changed)
+    thread_results.resize(max_threads);
+    
+    Rcpp::Rcout << "Checkpoint 5: About to enter parallel region with " 
+                << max_threads << " threads, use_openmp=" << use_openmp << std::endl;
+    Rcpp::Rcout.flush();
+    
+    // Pre-allocate thread-local vectors BEFORE parallel region to reduce memory pressure
+    std::vector<std::vector<double>> all_cell_counts(max_threads);
+    std::vector<std::vector<double>> all_Y_valid(max_threads);
+    std::vector<std::vector<double>> all_lambda_valid(max_threads);
+    std::vector<std::vector<double>> all_Y_diploid(max_threads);
+    std::vector<std::vector<double>> all_lambda_diploid(max_threads);
+    std::vector<std::vector<double>> all_Y_group(max_threads);
+    std::vector<std::vector<double>> all_lambda_group(max_threads);
+    
+    for (int t = 0; t < max_threads; t++) {
+        all_cell_counts[t].resize(n_genes, 0.0);
+        all_Y_valid[t].reserve(n_genes);
+        all_lambda_valid[t].reserve(n_genes);
+        all_Y_diploid[t].reserve(n_genes);
+        all_lambda_diploid[t].reserve(n_genes);
+        all_Y_group[t].reserve(1000);
+        all_lambda_group[t].reserve(1000);
+        thread_results[t].reserve(n_cells / max_threads * 20 * n_result_cols);
+    }
+    
+    Rcpp::Rcout << "Checkpoint 6: Pre-allocated thread-local vectors" << std::endl;
+    Rcpp::Rcout.flush();
+    
+    // Parallel loop over cells - now using only std::vectors (thread-safe)
     #ifdef _OPENMP
-    #pragma omp parallel
+    #pragma omp parallel if(use_openmp) num_threads(max_threads)
     #endif
     {
         int thread_id = 0;
@@ -261,36 +458,30 @@ arma::mat compute_exp_posteriors_bulk(
         thread_id = omp_get_thread_num();
         #endif
         
-        // Local buffer for this thread
+        // Use pre-allocated thread-local vectors
+        std::vector<double>& cell_counts = all_cell_counts[thread_id];
+        std::vector<double>& Y_valid = all_Y_valid[thread_id];
+        std::vector<double>& lambda_valid = all_lambda_valid[thread_id];
+        std::vector<double>& Y_diploid = all_Y_diploid[thread_id];
+        std::vector<double>& lambda_diploid = all_lambda_diploid[thread_id];
+        std::vector<double>& Y_group = all_Y_group[thread_id];
+        std::vector<double>& lambda_group = all_lambda_group[thread_id];
         std::vector<double>& local_results = thread_results[thread_id];
-        local_results.reserve(n_cells / max_threads * 20 * n_result_cols);  // Estimate
-        
-        // Temporary vectors for gene data (reused per cell)
-        std::vector<double> cell_counts(n_genes);
-        std::vector<double> Y_valid, lambda_valid;
-        std::vector<double> Y_diploid, lambda_diploid;
-        std::vector<double> Y_group, lambda_group;
-        
-        Y_valid.reserve(n_genes);
-        lambda_valid.reserve(n_genes);
-        Y_diploid.reserve(n_genes);
-        lambda_diploid.reserve(n_genes);
-        Y_group.reserve(1000);  // Typical segment size
-        lambda_group.reserve(1000);
         
         #ifdef _OPENMP
         #pragma omp for schedule(dynamic, 100)
         #endif
         for (int cell = 0; cell < n_cells; cell++) {
-            int ref = cell_ref_idx[cell];
+            // USE std::vector versions (thread-safe), NOT Armadillo vectors
+            int ref = cell_ref_idx_vec[cell];
             if (ref < 0 || ref >= n_refs) continue;
             
             // Check if this ref has any groups
             if (groups_per_ref[ref] == 0) continue;
             
             // Get valid index info for this ref
-            int valid_offset = valid_idx_offsets[ref];
-            int valid_len = valid_idx_lengths[ref];
+            int valid_offset = valid_idx_offsets_vec[ref];
+            int valid_len = valid_idx_lengths_vec[ref];
             if (valid_len == 0) continue;
             
             // Reset cell_counts to zero
@@ -309,8 +500,8 @@ arma::mat compute_exp_posteriors_bulk(
             }
             if (depth == 0) continue;
             
-            // Get lambda_ref for this reference
-            const double* lambda_ref_ptr = lambda_refs.colptr(ref);
+            // Get pre-extracted lambda_ref for this reference (thread-safe)
+            const std::vector<double>& lambda_ref_vec = lambda_refs_data[ref];
             
             // Build Y_valid and lambda_valid (genes where lambda > 0 and Y is not NA)
             Y_valid.clear();
@@ -322,11 +513,11 @@ arma::mat compute_exp_posteriors_bulk(
             int diploid_offset = valid_offset;  // diploid_mask has same layout as valid_idx
             
             for (int i = 0; i < valid_len; i++) {
-                int gene_idx = valid_idx_data[valid_offset + i];
+                int gene_idx = valid_idx_data_vec[valid_offset + i];
                 if (gene_idx < 0 || gene_idx >= n_genes) continue;
                 
                 double y = cell_counts[gene_idx];
-                double lam = lambda_ref_ptr[gene_idx];
+                double lam = lambda_ref_vec[gene_idx];
                 
                 // Skip if lambda <= 0 (already filtered in valid_idx, but double-check)
                 if (lam <= 0) continue;
@@ -345,7 +536,7 @@ arma::mat compute_exp_posteriors_bulk(
             
             for (size_t i = 0; i < Y_valid.size(); i++) {
                 int orig_pos = valid_to_original[i];
-                if (diploid_mask_data[diploid_offset + orig_pos] != 0) {
+                if (diploid_mask_data_vec[diploid_offset + orig_pos] != 0) {
                     Y_diploid.push_back(Y_valid[i]);
                     lambda_diploid.push_back(lambda_valid[i]);
                 }
@@ -361,9 +552,9 @@ arma::mat compute_exp_posteriors_bulk(
             int first_group = first_group_of_ref[ref];
             if (first_group < 0) continue;
             
-            for (int g = first_group; g < n_groups && group_ref_idx[g] == ref; g++) {
-                int group_offset = group_offsets[g];
-                int group_len = group_lengths[g];
+            for (int g = first_group; g < n_groups && group_ref_idx_vec[g] == ref; g++) {
+                int group_offset = group_offsets_vec[g];
+                int group_len = group_lengths_vec[g];
                 
                 if (group_len == 0) continue;
                 
@@ -372,11 +563,11 @@ arma::mat compute_exp_posteriors_bulk(
                 lambda_group.clear();
                 
                 for (int i = 0; i < group_len; i++) {
-                    int gene_idx = group_gene_idx_data[group_offset + i];
+                    int gene_idx = group_gene_idx_data_vec[group_offset + i];
                     if (gene_idx < 0 || gene_idx >= n_genes) continue;
                     
                     double y = cell_counts[gene_idx];
-                    double lam = lambda_ref_ptr[gene_idx];
+                    double lam = lambda_ref_vec[gene_idx];
                     
                     if (lam > 0) {
                         Y_group.push_back(y);
