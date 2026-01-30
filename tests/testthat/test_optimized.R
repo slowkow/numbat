@@ -717,3 +717,119 @@ test_that("Laplace vs exact: comprehensive benchmark", {
     expect_true(all(results$rel_error < 0.5),
                 info = "All scenarios should have reasonable accuracy")
 })
+
+# =============================================================================
+# Test C++ Laplace approximation functions
+# =============================================================================
+
+test_that("C++ l_lnpois_laplace_rcpp matches R version", {
+    set.seed(42)
+    
+    Y = rpois(100, lambda = 10)
+    lambda = runif(100, 0.001, 0.05)
+    d = 10000
+    mu = 0
+    sig = 0.5
+    
+    ll_r = l_lnpois_laplace(Y, lambda, d, mu, sig, phi = 1)
+    ll_cpp = l_lnpois_laplace_rcpp(Y, lambda, d, mu, sig, phi = 1)
+    
+    expect_equal(ll_cpp, ll_r, tolerance = 1e-10,
+                 label = "C++ and R Laplace should produce identical results")
+})
+
+test_that("C++ batch function computes all phi values correctly", {
+    set.seed(43)
+    
+    Y = rpois(50, lambda = 15)
+    lambda = runif(50, 0.002, 0.03)
+    d = 8000
+    mu = 0.1
+    sig = 0.6
+    
+    phi_values = c(0.25, 0.5, 1.0, 1.5, 2.0, 2.5)
+    
+    # Compute with batch function
+    ll_batch = l_lnpois_batch_rcpp(Y, lambda, d, mu, sig, phi_values)
+    
+    # Compute individually
+    ll_individual = sapply(phi_values, function(phi) {
+        l_lnpois_laplace_rcpp(Y, lambda, d, mu, sig, phi)
+    })
+    
+    expect_equal(ll_batch, ll_individual, tolerance = 1e-10,
+                 label = "Batch and individual computations should match")
+})
+
+test_that("C++ phi MLE optimizer finds reasonable values", {
+    set.seed(44)
+    
+    # Generate data with known phi
+    true_phi = 1.5
+    n_genes = 100
+    lambda = runif(n_genes, 0.002, 0.02)
+    d = 10000
+    mu = 0
+    sig = 0.5
+    
+    epsilon = rnorm(n_genes, mu, sig)
+    Y = rpois(n_genes, d * lambda * true_phi * exp(epsilon))
+    
+    phi_mle = calc_phi_mle_rcpp(Y, lambda, d, mu, sig, lower = 0.1, upper = 10)
+    
+    # Should be reasonably close to true phi
+    expect_equal(phi_mle, true_phi, tolerance = 0.5,
+                 label = paste("phi MLE:", round(phi_mle, 3)))
+})
+
+test_that("C++ compute_segment_likelihoods returns correct structure", {
+    set.seed(45)
+    
+    Y = rpois(50, lambda = 12)
+    lambda = runif(50, 0.001, 0.02)
+    d = 10000
+    mu = 0
+    sig = 0.5
+    
+    result = compute_segment_likelihoods_rcpp(Y, lambda, d, mu, sig)
+    
+    expect_equal(length(result), 8)
+    expect_equal(names(result), c("n", "phi_mle", "l11", "l10", "l21", "l31", "l32", "l00"))
+    expect_true(all(is.finite(result)))
+})
+
+test_that("C++ functions are faster than R versions", {
+    skip_on_cran()
+    
+    set.seed(46)
+    
+    Y = rpois(500, lambda = 10)
+    lambda = runif(500, 0.001, 0.05)
+    d = 10000
+    mu = 0
+    sig = 0.5
+    
+    n_reps = 50
+    
+    # Time R Laplace
+    time_r = system.time({
+        for (i in 1:n_reps) {
+            l_lnpois_laplace(Y, lambda, d, mu, sig, phi = 1)
+        }
+    })["elapsed"]
+    
+    # Time C++ Laplace
+    time_cpp = system.time({
+        for (i in 1:n_reps) {
+            l_lnpois_laplace_rcpp(Y, lambda, d, mu, sig, phi = 1)
+        }
+    })["elapsed"]
+    
+    speedup = time_r / time_cpp
+    message(sprintf("\nC++ speedup: %.2fx (R: %.3fs, C++: %.3fs)", 
+                    speedup, time_r, time_cpp))
+    
+    # C++ should be at least as fast as R
+    expect_gte(speedup, 0.8,  # Allow some variance
+               label = paste("C++ speedup:", round(speedup, 2)))
+})

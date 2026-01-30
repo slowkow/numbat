@@ -1,3 +1,6 @@
+#' @useDynLib numbat, .registration = TRUE
+#' @importFrom Rcpp sourceCpp
+NULL
 
 .onLoad <- function(libname, pkgname){
     RhpcBLASctl::blas_set_num_threads(1)

@@ -3,7 +3,7 @@
 \name{logSumExp2_vec}
 \alias{logSumExp2_vec}
 \title{Vectorized logSumExp for two values: log(exp(a) + exp(b))
-Numerically stable implementation}
+Numerically stable implementation that correctly handles -Inf inputs}
 \usage{
 logSumExp2_vec(a, b)
 }
@@ -17,6 +17,6 @@ numeric vector
 }
 \description{
 Vectorized logSumExp for two values: log(exp(a) + exp(b))
-Numerically stable implementation
+Numerically stable implementation that correctly handles -Inf inputs
 }
 \keyword{internal}

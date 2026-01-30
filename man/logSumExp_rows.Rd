@@ -3,7 +3,8 @@
 \name{logSumExp_rows}
 \alias{logSumExp_rows}
 \title{Vectorized logSumExp for matrix rows
-Each row is a set of values to compute logSumExp over}
+Each row is a set of values to compute logSumExp over
+Correctly handles rows where all values are -Inf (returns -Inf, not NaN)}
 \usage{
 logSumExp_rows(mat)
 }
@@ -16,5 +17,6 @@ numeric vector of logSumExp for each row
 \description{
 Vectorized logSumExp for matrix rows
 Each row is a set of values to compute logSumExp over
+Correctly handles rows where all values are -Inf (returns -Inf, not NaN)
 }
 \keyword{internal}
