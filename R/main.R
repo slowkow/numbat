@@ -1514,10 +1514,9 @@ exclude_loh = function(exp_sc, segs_loh = NULL) {
 #' @param count_mat dgCMatrix gene expression count matrix
 #' @param gtf dataframe transcript gtf
 #' @param lambdas_ref matrix Reference expression profiles
-#' @param use_bulk_cpp logical Use bulk C++ computation with OpenMP (default TRUE if available)
 #' @return dataframe Expression posteriors
 #' @keywords internal
-get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = NULL, diploid_chroms = NULL, use_loh = NULL, segs_loh = NULL, ncores = 30, verbose = TRUE, debug = FALSE, use_bulk_cpp = TRUE) {
+get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = NULL, diploid_chroms = NULL, use_loh = NULL, segs_loh = NULL, ncores = 30, verbose = TRUE, debug = FALSE) {
 
     # Get sparse expression data (returns list with 'counts' and 'metadata')
     exp_sc = get_exp_sc(segs_consensus, count_mat, gtf, segs_loh)
@@ -1618,80 +1617,6 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
     
     log_message(glue('Computing expression posteriors for {n_cells} cells ({ncores} cores) ...'), verbose = verbose)
     start_time <- Sys.time()
-    
-    # Try bulk C++ computation with OpenMP if available
-    bulk_cpp_success = FALSE
-    if (use_bulk_cpp) {
-        tryCatch({
-            # Check if bulk C++ functions are available
-            if (exists("compute_exp_posteriors_bulk") && exists("has_openmp") && has_openmp()) {
-                log_message(glue('Using bulk C++ computation with OpenMP ({get_max_threads()} threads available)'), verbose = verbose)
-                
-                # Pack structures for C++
-                packed = pack_ref_structures(ref_precomputed, gene_vec)
-                
-                # Prepare cell-to-ref mapping (0-indexed)
-                cell_ref_idx = match(sc_refs[cells], packed$unique_refs) - 1L
-                
-                # Call bulk C++ computation
-                result_mat = compute_exp_posteriors_bulk(
-                    counts = exp_sc$counts,
-                    lambda_refs = as.matrix(lambdas_ref[gene_vec, packed$unique_refs]),
-                    cell_ref_idx = cell_ref_idx,
-                    n_genes = n_genes,
-                    n_cells = n_cells,
-                    valid_idx_data = packed$valid_idx_data,
-                    valid_idx_offsets = packed$valid_idx_offsets,
-                    valid_idx_lengths = packed$valid_idx_lengths,
-                    diploid_mask_data = packed$diploid_mask_data,
-                    group_gene_idx_data = packed$group_gene_idx_data,
-                    group_offsets = packed$group_offsets,
-                    group_lengths = packed$group_lengths,
-                    group_ref_idx = packed$group_ref_idx,
-                    n_threads = ncores
-                )
-                
-                # Unpack results
-                exp_post_raw = unpack_posterior_results(result_mat, cells, sc_refs, packed)
-                
-                elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
-                log_message(glue('Expression posteriors computed in {elapsed} seconds (bulk C++)'), verbose = verbose)
-                
-                # Apply same post-processing as R path
-                exp_post = exp_post_raw %>%
-                    mutate(seg = factor(seg, gtools::mixedsort(unique(seg)))) %>%
-                    left_join(
-                        segs_consensus %>% select(
-                            CHROM, 
-                            seg = seg_cons, 
-                            seg_start,
-                            seg_end,
-                            prior_loh = p_loh, prior_amp = p_amp, prior_del = p_del, prior_bamp = p_bamp, prior_bdel = p_bdel
-                        ),
-                        by = c('seg', 'CHROM')
-                    ) %>%
-                    mutate_at(
-                        vars(contains('prior')),
-                        function(x) {ifelse(x < 0.05, 0, x)}
-                    ) %>%
-                    compute_posterior() %>%
-                    mutate(seg_label = paste0(seg, '(', cnv_state, ')')) %>%
-                    mutate(seg_label = factor(seg_label, unique(seg_label)))
-                
-                bulk_cpp_success = TRUE
-                return(exp_post)
-            }
-        }, error = function(e) {
-            if (verbose) {
-                log_warn(glue('Bulk C++ computation failed, falling back to R: {e$message}'))
-            }
-        })
-    }
-    
-    # Fallback to R mclapply implementation
-    if (!bulk_cpp_success && verbose && use_bulk_cpp) {
-        log_message('Using R mclapply implementation', verbose = verbose)
-    }
     
     # Split cells into ncores batches for efficient parallelization
     batch_size = ceiling(n_cells / ncores)
