@@ -5,3 +5,9 @@
 Numbat*.tar.gz
 Numbat*Rcheck
 _snaps
+
+# Rust build artifacts
+src/rust/target/
+src/rust/vendor/
+src/rust/Cargo.lock
+src/.cargo/

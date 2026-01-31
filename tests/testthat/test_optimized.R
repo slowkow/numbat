@@ -717,3 +717,186 @@ test_that("Laplace vs exact: comprehensive benchmark", {
     expect_true(all(results$rel_error < 0.5),
                 info = "All scenarios should have reasonable accuracy")
 })
+
+# =============================================================================
+# Rust Backend Tests
+# =============================================================================
+
+test_that("rust_available returns boolean", {
+    skip_if_not(exists("rust_available") && is.function(rust_available),
+                message = "Rust backend not available")
+    
+    result <- tryCatch(rust_available(), error = function(e) NA)
+    
+    # Should return TRUE or FALSE, not error
+    if (!is.na(result)) {
+        expect_type(result, "logical")
+        expect_length(result, 1)
+    }
+})
+
+test_that("rust_num_threads returns positive integer", {
+    skip_if_not(tryCatch(rust_available(), error = function(e) FALSE),
+                message = "Rust backend not available")
+    
+    n_threads <- rust_num_threads()
+    
+    expect_type(n_threads, "integer")
+    expect_true(n_threads >= 1)
+})
+
+test_that("l_lnpois_laplace_rust matches R implementation", {
+    skip_if_not(tryCatch(rust_available(), error = function(e) FALSE),
+                message = "Rust backend not available")
+    
+    set.seed(42)
+    
+    # Test cases with varying characteristics
+    test_cases <- list(
+        # Small counts (as.numeric to ensure double type for Rust)
+        list(Y = as.numeric(c(0, 1, 2, 3, 5)), lambda = c(0.1, 0.2, 0.3, 0.4, 0.5)),
+        # Medium counts
+        list(Y = as.numeric(rpois(20, 10)), lambda = runif(20, 0.5, 2)),
+        # Large counts
+        list(Y = as.numeric(rpois(50, 100)), lambda = runif(50, 1, 5)),
+        # Zero-inflated
+        list(Y = as.numeric(c(rep(0, 10), rpois(10, 5))), lambda = runif(20, 0.1, 1))
+    )
+    
+    d <- 10000  # depth
+    mu <- 0
+    sig <- 1
+    phi <- 1
+    n_iter <- 5L
+    
+    for (i in seq_along(test_cases)) {
+        tc <- test_cases[[i]]
+        
+        # R implementation
+        ll_r <- l_lnpois_laplace(tc$Y, tc$lambda, d, mu, sig, phi)
+        
+        # Rust implementation (n_iter must be integer)
+        ll_rust <- l_lnpois_laplace_rust(tc$Y, tc$lambda, d, mu, sig, phi, n_iter)
+        
+        # Should match within tolerance
+        expect_equal(ll_rust, ll_r, tolerance = 1e-6,
+                     info = paste("Test case", i, "failed"))
+    }
+})
+
+test_that("l_lnpois_laplace_rust handles phi values correctly", {
+    skip_if_not(tryCatch(rust_available(), error = function(e) FALSE),
+                message = "Rust backend not available")
+    
+    set.seed(123)
+    Y <- as.numeric(rpois(30, 20))  # Convert to double for Rust
+    lambda <- runif(30, 0.5, 2)
+    d <- 10000
+    mu <- 0
+    sig <- 1
+    n_iter <- 5L
+    
+    phi_values <- c(0.25, 0.5, 1.0, 1.5, 2.0, 2.5)
+    
+    for (phi in phi_values) {
+        ll_r <- l_lnpois_laplace(Y, lambda, d, mu, sig, phi)
+        ll_rust <- l_lnpois_laplace_rust(Y, lambda, d, mu, sig, phi, n_iter)
+        
+        expect_equal(ll_rust, ll_r, tolerance = 1e-6,
+                     info = paste("phi =", phi, "failed"))
+    }
+})
+
+test_that("calc_phi_mle_laplace_rust matches R implementation", {
+    skip_if_not(tryCatch(rust_available(), error = function(e) FALSE),
+                message = "Rust backend not available")
+    
+    set.seed(456)
+    
+    # Test with various count distributions (as.numeric for Rust)
+    test_cases <- list(
+        list(Y = as.numeric(rpois(30, 10)), lambda = runif(30, 0.5, 2)),
+        list(Y = as.numeric(rpois(50, 50)), lambda = runif(50, 1, 3)),
+        list(Y = as.numeric(c(rep(0, 5), rpois(25, 20))), lambda = runif(30, 0.2, 1.5))
+    )
+    
+    d <- 10000
+    mu <- 0
+    sig <- 1
+    
+    for (i in seq_along(test_cases)) {
+        tc <- test_cases[[i]]
+        
+        phi_r <- calc_phi_mle_laplace(tc$Y, tc$lambda, d, mu, sig, lower = 0.1, upper = 10)
+        phi_rust <- calc_phi_mle_laplace_rust(tc$Y, tc$lambda, d, mu, sig, 0.1, 10)
+        
+        # MLEs should be close (may differ slightly due to optimization differences)
+        expect_equal(phi_rust, phi_r, tolerance = 0.01,
+                     info = paste("Test case", i, "failed"))
+    }
+})
+
+test_that("fit_lnpois_laplace_rust matches R implementation", {
+    skip_if_not(tryCatch(rust_available(), error = function(e) FALSE),
+                message = "Rust backend not available")
+    
+    set.seed(789)
+    
+    # Generate test data (as.numeric for Rust)
+    Y <- as.numeric(rpois(100, 50))
+    lambda <- runif(100, 1, 3)
+    d <- sum(Y)
+    
+    # R implementation
+    fit_r <- fit_lnpois_laplace(Y, lambda, d, start_mu = 0, start_sig = 1)
+    
+    # Rust implementation
+    fit_rust <- fit_lnpois_laplace_rust(Y, lambda, d, 0, 1)
+    
+    # Should produce similar mu and sigma estimates
+    expect_equal(fit_rust[1], fit_r[1], tolerance = 0.1,
+                 info = "mu estimates should match")
+    expect_equal(fit_rust[2], fit_r[2], tolerance = 0.1,
+                 info = "sigma estimates should match")
+})
+
+test_that("Rust functions handle edge cases gracefully", {
+    skip_if_not(tryCatch(rust_available(), error = function(e) FALSE),
+                message = "Rust backend not available")
+    
+    # Empty inputs
+    ll_empty <- l_lnpois_laplace_rust(numeric(0), numeric(0), 10000, 0, 1, 1, 5L)
+    expect_equal(ll_empty, 0)
+    
+    phi_empty <- calc_phi_mle_laplace_rust(numeric(0), numeric(0), 10000, 0, 1, 0.1, 10)
+    expect_equal(phi_empty, 1)  # Default
+    
+    # All zero lambdas (should be filtered out) - use as.numeric for Rust
+    Y <- as.numeric(c(1, 2, 3))
+    lambda_zero <- as.numeric(c(0, 0, 0))
+    ll_zero_lambda <- l_lnpois_laplace_rust(Y, lambda_zero, 10000, 0, 1, 1, 5L)
+    expect_equal(ll_zero_lambda, 0)
+})
+
+test_that("Rust backend is thread-safe under repeated calls", {
+    skip_if_not(tryCatch(rust_available(), error = function(e) FALSE),
+                message = "Rust backend not available")
+    
+    set.seed(999)
+    
+    # Generate test data (as.numeric for Rust)
+    Y <- as.numeric(rpois(50, 30))
+    lambda <- runif(50, 0.5, 2)
+    d <- 10000
+    mu <- 0
+    sig <- 1
+    
+    # Run multiple times and check for consistent results
+    results <- replicate(10, {
+        l_lnpois_laplace_rust(Y, lambda, d, mu, sig, 1, 5L)
+    })
+    
+    # All results should be identical (deterministic computation)
+    expect_true(all(abs(results - results[1]) < 1e-10),
+                info = "Results should be deterministic across repeated calls")
+})

@@ -16,7 +16,7 @@ get_exp_post(
   ncores = 30,
   verbose = TRUE,
   debug = FALSE,
-  use_bulk_cpp = TRUE
+  use_rust = NULL
 )
 }
 \arguments{
@@ -28,7 +28,7 @@ get_exp_post(
 
 \item{lambdas_ref}{matrix Reference expression profiles}
 
-\item{use_bulk_cpp}{logical Use bulk C++ computation with OpenMP (default TRUE if available)}
+\item{use_rust}{logical Whether to use Rust backend (default TRUE if available)}
 }
 \value{
 dataframe Expression posteriors

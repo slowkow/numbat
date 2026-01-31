@@ -1,0 +1,18 @@
+[package]
+name = "numbat"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.63"
+
+[lib]
+crate-type = ["staticlib"]
+name = "numbat"
+
+[dependencies]
+extendr-api = "0.6"
+rayon = "1.8"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

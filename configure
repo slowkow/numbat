@@ -1,0 +1,79 @@
+#!/usr/bin/env sh
+
+# Check for Cargo and Rust compiler
+# Based on CRAN guidelines for Rust packages
+
+# Find cargo
+CARGO=""
+if command -v cargo > /dev/null 2>&1; then
+    CARGO="cargo"
+elif [ -f "${HOME}/.cargo/bin/cargo" ]; then
+    CARGO="${HOME}/.cargo/bin/cargo"
+fi
+
+if [ -z "$CARGO" ]; then
+    echo ""
+    echo "----------------------- [RUST NOT FOUND] -----------------------"
+    echo ""
+    echo "Cargo (Rust's package manager) was not found on this system."
+    echo ""
+    echo "To install Rust, visit: https://rustup.rs/"
+    echo ""
+    echo "Or install via your system package manager:"
+    echo "  - Debian/Ubuntu: apt-get install cargo"
+    echo "  - Fedora: dnf install cargo"
+    echo "  - macOS: brew install rust"
+    echo ""
+    echo "After installing, restart your terminal and try again."
+    echo ""
+    echo "----------------------------------------------------------------"
+    echo ""
+    exit 1
+fi
+
+# Check cargo version
+CARGO_VERSION=$("$CARGO" --version 2>/dev/null)
+echo "Found $CARGO_VERSION"
+
+# Find rustc
+RUSTC=""
+if command -v rustc > /dev/null 2>&1; then
+    RUSTC="rustc"
+elif [ -f "${HOME}/.cargo/bin/rustc" ]; then
+    RUSTC="${HOME}/.cargo/bin/rustc"
+fi
+
+if [ -z "$RUSTC" ]; then
+    echo ""
+    echo "---------------------- [RUSTC NOT FOUND] -----------------------"
+    echo ""
+    echo "The Rust compiler (rustc) was not found on this system."
+    echo ""
+    echo "To install Rust, visit: https://rustup.rs/"
+    echo ""
+    echo "----------------------------------------------------------------"
+    echo ""
+    exit 1
+fi
+
+# Check rustc version
+RUSTC_VERSION=$("$RUSTC" --version 2>/dev/null)
+echo "Found $RUSTC_VERSION"
+
+# Check minimum version (1.63 as per CRAN guidelines for ~2 year old version)
+RUSTC_MINOR=$("$RUSTC" --version | sed 's/rustc 1\.\([0-9]*\).*/\1/')
+if [ "$RUSTC_MINOR" -lt 63 ]; then
+    echo ""
+    echo "------------------ [RUST VERSION TOO OLD] ---------------------"
+    echo ""
+    echo "Rust 1.63 or later is required. Found: $RUSTC_VERSION"
+    echo ""
+    echo "Please update Rust: rustup update stable"
+    echo ""
+    echo "----------------------------------------------------------------"
+    echo ""
+    exit 1
+fi
+
+echo "Rust toolchain OK"
+exit 0

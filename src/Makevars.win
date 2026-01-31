@@ -1,0 +1,34 @@
+TARGET = $(subst 64,x86_64,$(subst 32,i686,$(WIN)))-pc-windows-gnu
+
+LIBDIR = ./rust/target/$(TARGET)/release
+STATLIB = $(LIBDIR)/libnumbat.a
+PKG_LIBS = -L$(LIBDIR) -lnumbat -lws2_32 -ladvapi32 -luserenv -lbcrypt -lntdll
+
+all: C_clean
+
+$(SHLIB): $(STATLIB)
+
+VENDORDIR = ./rust/vendor
+
+$(STATLIB):
+	mkdir -p $(TARGET_DIR)/libgcc_mock
+	touch $(TARGET_DIR)/libgcc_mock/libgcc_eh.a
+
+	# Extract vendored sources if tarball exists and vendor dir doesn't
+	if [ -f ./rust/vendor.tar.xz ] && [ ! -d $(VENDORDIR) ]; then \
+		cd ./rust && tar -xJf vendor.tar.xz; \
+	fi
+	# Build with vendored dependencies (--offline prevents network access)
+	export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$(CARGO_LINKER)" && \
+		export LIBRARY_PATH="$${LIBRARY_PATH};$(TARGET_DIR)/libgcc_mock" && \
+		cd ./rust && cargo build --jobs 2 --target=$(TARGET) --lib --release --target-dir ./target --offline
+	# Clean up intermediate build artifacts
+	if [ "$(NOT_CRAN)" != "true" ]; then \
+		rm -Rf ./rust/target/$(TARGET)/release/build; \
+	fi
+
+C_clean:
+	rm -Rf $(SHLIB) $(STATLIB) $(OBJECTS)
+
+clean:
+	rm -Rf $(SHLIB) $(STATLIB) $(OBJECTS) ./rust/target $(VENDORDIR)

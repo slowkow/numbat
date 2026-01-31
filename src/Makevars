@@ -1,0 +1,29 @@
+LIBDIR = ./rust/target/release
+STATLIB = $(LIBDIR)/libnumbat.a
+PKG_LIBS = -L$(LIBDIR) -lnumbat
+
+all: C_clean
+
+$(SHLIB): $(STATLIB)
+
+VENDORDIR = ./rust/vendor
+
+$(STATLIB):
+	# Extract vendored sources if tarball exists and vendor dir doesn't
+	if [ -f ./rust/vendor.tar.xz ] && [ ! -d $(VENDORDIR) ]; then \
+		cd ./rust && tar -xJf vendor.tar.xz; \
+	fi
+	# Build with vendored dependencies (--offline prevents network access)
+	# The .cargo/config.toml in rust/ tells cargo to use vendored sources
+	export PATH="$(PATH):$(HOME)/.cargo/bin" && \
+		cd ./rust && cargo build --jobs 2 --lib --release --target-dir ./target --offline
+	# Clean up intermediate build artifacts to reduce installed size
+	if [ "$(NOT_CRAN)" != "true" ]; then \
+		rm -Rf ./rust/target/release/build; \
+	fi
+
+C_clean:
+	rm -Rf $(SHLIB) $(STATLIB) $(OBJECTS)
+
+clean:
+	rm -Rf $(SHLIB) $(STATLIB) $(OBJECTS) ./rust/target $(VENDORDIR)

@@ -23,3 +23,7 @@ index.md
 vignettes
 ^\.github$
 dev
+^src/\.cargo$
+^src/rust/target$
+^src/rust/Cargo\.lock$
+^src/rust/vendor$

@@ -1,0 +1,55 @@
+#!/bin/sh
+
+# Windows configure script for Rust
+# Minimal version - assumes Rtools has cargo/rustc
+
+# Find cargo
+CARGO=""
+if command -v cargo > /dev/null 2>&1; then
+    CARGO="cargo"
+elif [ -f "${USERPROFILE}/.cargo/bin/cargo.exe" ]; then
+    CARGO="${USERPROFILE}/.cargo/bin/cargo.exe"
+fi
+
+if [ -z "$CARGO" ]; then
+    echo ""
+    echo "----------------------- [RUST NOT FOUND] -----------------------"
+    echo ""
+    echo "Cargo (Rust's package manager) was not found."
+    echo ""
+    echo "To install Rust, visit: https://rustup.rs/"
+    echo ""
+    echo "----------------------------------------------------------------"
+    echo ""
+    exit 1
+fi
+
+CARGO_VERSION=$("$CARGO" --version 2>/dev/null)
+echo "Found $CARGO_VERSION"
+
+# Find rustc
+RUSTC=""
+if command -v rustc > /dev/null 2>&1; then
+    RUSTC="rustc"
+elif [ -f "${USERPROFILE}/.cargo/bin/rustc.exe" ]; then
+    RUSTC="${USERPROFILE}/.cargo/bin/rustc.exe"
+fi
+
+if [ -z "$RUSTC" ]; then
+    echo ""
+    echo "---------------------- [RUSTC NOT FOUND] -----------------------"
+    echo ""
+    echo "The Rust compiler (rustc) was not found."
+    echo ""
+    echo "To install Rust, visit: https://rustup.rs/"
+    echo ""
+    echo "----------------------------------------------------------------"
+    echo ""
+    exit 1
+fi
+
+RUSTC_VERSION=$("$RUSTC" --version 2>/dev/null)
+echo "Found $RUSTC_VERSION"
+
+echo "Rust toolchain OK"
+exit 0
