@@ -14,8 +14,6 @@ Imports:
     ape,
     caTools,
     data.table,
-    Rcpp (>= 1.0.0),
-    RcppArmadillo,
     dendextend,
     dplyr (>= 1.1.1),
     GenomicRanges,
@@ -54,13 +52,9 @@ Suggests:
     ggrastr,
     ggrepel,
     knitr,
-    testthat (>= 3.0.0),
-LinkingTo:
-    Rcpp,
-    RcppArmadillo
-SystemRequirements: GNU make, C++11
+    testthat (>= 3.0.0)
 Config/testthat/edition: 3
-NeedsCompilation: yes
+NeedsCompilation: no
 Author: Teng Gao [cre, aut], Ruslan Soldatov [aut], Hirak Sarkar [aut], Evan Biederstedt [aut], Peter Kharchenko [aut]
 Maintainer: Teng Gao <tgaoteng@gmail.com>
 RoxygenNote: 7.3.3
