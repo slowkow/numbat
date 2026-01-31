@@ -262,11 +262,10 @@ get_exp_bulk = function(count_mat, lambdas_ref, gtf, verbose = FALSE) {
     count_mat = count_mat[mut_expressed,,drop=FALSE]
     lambdas_ref = lambdas_ref[mut_expressed]
 
-    bulk_obs = count_mat %>%
-        rowSums() %>%
-        data.frame() %>%
-        setNames('Y_obs') %>%
-        tibble::rownames_to_column('gene') %>%
+    bulk_obs = data.table::data.table(
+            gene = rownames(count_mat),
+            Y_obs = rowSums(count_mat)
+        ) %>%
         mutate(lambda_obs = (Y_obs/depth_obs)) %>%
         mutate(lambda_ref = lambdas_ref[gene]) %>%
         mutate(d_obs = depth_obs) %>%

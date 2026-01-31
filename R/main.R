@@ -262,7 +262,7 @@ Parameters:
 
         log_message(glue('Writing {out_dir}/gexp_roll_wide.tsv.gz ...'), verbose = verbose)
         fwrite(
-            as.data.frame(clust$gexp_roll_wide) %>% tibble::rownames_to_column('cell'),
+            data.table::as.data.table(clust$gexp_roll_wide, keep.rownames = 'cell'),
             glue('{out_dir}/gexp_roll_wide.tsv.gz'),
             sep = '\t',
             nThread = min(4, ncores)
@@ -539,7 +539,7 @@ Parameters:
             as.matrix
 
         fwrite(
-            as.data.frame(P) %>% tibble::rownames_to_column('cell'),
+            data.table::as.data.table(P, keep.rownames = 'cell'),
             glue('{out_dir}/geno_{i}.tsv'),
             sep = '\t'
         )
@@ -833,7 +833,6 @@ make_group_bulks = function(groups, count_mat, df_allele, lambdas_ref, gtf, min_
     # unify marker index
     bulks = results %>% 
         rbindlist() %>%
-        as_tibble() %>%
         arrange(CHROM, POS) %>%
         mutate(snp_id = factor(snp_id, unique(snp_id))) %>%
         mutate(snp_index = as.integer(snp_id)) %>%
@@ -911,7 +910,6 @@ run_group_hmms = function(
 
     bulks = results %>% 
         rbindlist() %>%
-        as_tibble() %>%
         group_by(seg, sample) %>%
         mutate(
             seg_start_index = min(snp_index),
@@ -1152,8 +1150,7 @@ get_clone_post = function(gtree, exp_post, allele_post) {
             p_opt = max(p)
         ) %>%
         as.data.table() %>%
-        data.table::dcast(cell + clone_opt + GT_opt + p_opt ~ clone, value.var = c('p', 'p_x', 'p_y')) %>%
-        as.data.frame()
+        data.table::dcast(cell + clone_opt + GT_opt + p_opt ~ clone, value.var = c('p', 'p_x', 'p_y'))
 
     tumor_clones = clones %>% 
         filter(compartment == 'tumor') %>%
@@ -1509,14 +1506,183 @@ exclude_loh = function(exp_sc, segs_loh = NULL) {
     
 }
 
+#' Prepare data structures for Rust bulk computation
+#' @param exp_sc list Sparse expression data from get_exp_sc
+#' @param sc_refs named vector Cell to reference mapping
+#' @param lambdas_ref matrix Reference lambda matrix
+#' @param ref_precomputed list Pre-computed indices per reference
+#' @param cells character vector Cell names
+#' @return list Data structures for Rust function
+#' @keywords internal
+prepare_rust_data = function(exp_sc, sc_refs, lambdas_ref, ref_precomputed, cells, metadata_df) {
+    # Extract sparse matrix components (0-indexed for Rust)
+    counts = exp_sc$counts[, cells, drop = FALSE]
+    counts_i = as.integer(counts@i)  # Already 0-indexed
+    counts_p = as.integer(counts@p)
+    counts_x = as.numeric(counts@x)
+    
+    n_genes = nrow(counts)
+    n_cells = length(cells)
+    
+    # Build reference-to-index mapping
+    unique_refs = names(ref_precomputed)
+    ref_to_idx = setNames(seq_along(unique_refs) - 1L, unique_refs)  # 0-indexed
+    
+    # Cell to ref index (0-indexed)
+    cell_ref_idx = as.integer(ref_to_idx[sc_refs[cells]])
+    
+    # Build lambda_refs matrix (genes x refs)
+    gene_vec = metadata_df$gene
+    lambda_refs = matrix(0, nrow = n_genes, ncol = length(unique_refs))
+    for (i in seq_along(unique_refs)) {
+        ref = unique_refs[i]
+        lambda_refs[, i] = lambdas_ref[gene_vec, ref]
+    }
+    
+    # Flatten valid_idx, diploid_mask per reference
+    valid_idx_data = integer(0)
+    valid_idx_offsets = integer(length(unique_refs))
+    valid_idx_lengths = integer(length(unique_refs))
+    diploid_mask_data = integer(0)
+    
+    for (i in seq_along(unique_refs)) {
+        ref = unique_refs[i]
+        precomp = ref_precomputed[[ref]]
+        
+        valid_idx_offsets[i] = length(valid_idx_data)
+        valid_idx_lengths[i] = length(precomp$valid_lambda_idx)
+        
+        # Convert to 0-indexed
+        valid_idx_data = c(valid_idx_data, as.integer(precomp$valid_lambda_idx - 1L))
+        diploid_mask_data = c(diploid_mask_data, as.integer(precomp$diploid_mask))
+    }
+    
+    # Flatten group structures
+    group_gene_idx_data = integer(0)
+    group_offsets = integer(0)
+    group_lengths = integer(0)
+    group_ref_idx = integer(0)
+    group_chrom = integer(0)
+    group_seg = integer(0)
+    group_cnv_state = integer(0)
+    
+    # Create factor levels for encoding strings as integers
+    all_chroms = unique(unlist(lapply(ref_precomputed, function(p) p$group_info$CHROM)))
+    all_segs = unique(unlist(lapply(ref_precomputed, function(p) p$group_info$seg)))
+    all_cnv_states = unique(unlist(lapply(ref_precomputed, function(p) p$group_info$cnv_state)))
+    
+    chrom_levels = setNames(seq_along(all_chroms) - 1L, all_chroms)
+    seg_levels = setNames(seq_along(all_segs) - 1L, all_segs)
+    cnv_state_levels = setNames(seq_along(all_cnv_states) - 1L, all_cnv_states)
+    
+    for (i in seq_along(unique_refs)) {
+        ref = unique_refs[i]
+        precomp = ref_precomputed[[ref]]
+        
+        if (nrow(precomp$group_info) == 0) next
+        
+        for (g in seq_len(nrow(precomp$group_info))) {
+            group_offsets = c(group_offsets, length(group_gene_idx_data))
+            
+            # Get gene indices for this group (convert to 0-indexed absolute gene indices)
+            cnv_subset_idx = precomp$group_idx[[g]]
+            # cnv_local_idx contains indices into valid_lambda space
+            valid_lambda_positions = precomp$cnv_local_idx[cnv_subset_idx]
+            # Convert to absolute gene indices (0-indexed)
+            gene_indices = precomp$valid_lambda_idx[valid_lambda_positions] - 1L
+            
+            group_gene_idx_data = c(group_gene_idx_data, as.integer(gene_indices))
+            group_lengths = c(group_lengths, length(gene_indices))
+            group_ref_idx = c(group_ref_idx, i - 1L)  # 0-indexed ref
+            
+            # Encode strings as integers
+            group_chrom = c(group_chrom, chrom_levels[precomp$group_info$CHROM[g]])
+            group_seg = c(group_seg, seg_levels[precomp$group_info$seg[g]])
+            group_cnv_state = c(group_cnv_state, cnv_state_levels[precomp$group_info$cnv_state[g]])
+        }
+    }
+    
+    list(
+        counts_i = counts_i,
+        counts_p = counts_p,
+        counts_x = counts_x,
+        lambda_refs = lambda_refs,
+        cell_ref_idx = cell_ref_idx,
+        n_genes = as.integer(n_genes),
+        n_cells = as.integer(n_cells),
+        valid_idx_data = as.integer(valid_idx_data),
+        valid_idx_offsets = as.integer(valid_idx_offsets),
+        valid_idx_lengths = as.integer(valid_idx_lengths),
+        diploid_mask_data = as.integer(diploid_mask_data),
+        group_gene_idx_data = as.integer(group_gene_idx_data),
+        group_offsets = as.integer(group_offsets),
+        group_lengths = as.integer(group_lengths),
+        group_ref_idx = as.integer(group_ref_idx),
+        group_chrom = as.integer(group_chrom),
+        group_seg = as.integer(group_seg),
+        group_cnv_state = as.integer(group_cnv_state),
+        # For unpacking results
+        cells = cells,
+        unique_refs = unique_refs,
+        all_chroms = all_chroms,
+        all_segs = all_segs,
+        all_cnv_states = all_cnv_states
+    )
+}
+
+#' Unpack results from Rust bulk computation
+#' @param result_matrix matrix Results from compute_posteriors_bulk
+#' @param rust_data list Data structures used for Rust call
+#' @param sc_refs named vector Cell to reference mapping
+#' @return data.frame Expression posteriors in same format as R version
+#' @keywords internal
+unpack_rust_results = function(result_matrix, rust_data, sc_refs) {
+    if (nrow(result_matrix) == 0) {
+        return(data.frame(
+            CHROM = character(0), seg = character(0), cnv_state = character(0),
+            n = integer(0), phi_mle = numeric(0),
+            l11 = numeric(0), l20 = numeric(0), l10 = numeric(0),
+            l21 = numeric(0), l31 = numeric(0), l22 = numeric(0),
+            l32 = numeric(0), l00 = numeric(0), mu = numeric(0), sigma = numeric(0),
+            cell = character(0), ref = character(0),
+            stringsAsFactors = FALSE
+        ))
+    }
+    
+    # Column mapping: cell, group, n, phi_mle, l11, l10, l21, l31, l32, l00, mu, sigma, chrom, seg, cnv_state
+    cells = rust_data$cells
+    
+    data.frame(
+        CHROM = rust_data$all_chroms[result_matrix[, 13] + 1],
+        seg = rust_data$all_segs[result_matrix[, 14] + 1],
+        cnv_state = rust_data$all_cnv_states[result_matrix[, 15] + 1],
+        n = as.integer(result_matrix[, 3]),
+        phi_mle = result_matrix[, 4],
+        l11 = result_matrix[, 5],
+        l20 = result_matrix[, 5],  # Same as l11
+        l10 = result_matrix[, 6],
+        l21 = result_matrix[, 7],
+        l31 = result_matrix[, 8],
+        l22 = result_matrix[, 8],  # Same as l31
+        l32 = result_matrix[, 9],
+        l00 = result_matrix[, 10],
+        mu = result_matrix[, 11],
+        sigma = result_matrix[, 12],
+        cell = cells[result_matrix[, 1] + 1],
+        ref = rust_data$unique_refs[rust_data$cell_ref_idx[result_matrix[, 1] + 1] + 1],
+        stringsAsFactors = FALSE
+    )
+}
+
 #' compute single-cell expression posteriors
 #' @param segs_consensus dataframe Consensus segments
 #' @param count_mat dgCMatrix gene expression count matrix
 #' @param gtf dataframe transcript gtf
 #' @param lambdas_ref matrix Reference expression profiles
+#' @param use_rust logical Whether to use Rust backend (default TRUE if available)
 #' @return dataframe Expression posteriors
 #' @keywords internal
-get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = NULL, diploid_chroms = NULL, use_loh = NULL, segs_loh = NULL, ncores = 30, verbose = TRUE, debug = FALSE) {
+get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = NULL, diploid_chroms = NULL, use_loh = NULL, segs_loh = NULL, ncores = 30, verbose = TRUE, debug = FALSE, use_rust = NULL) {
 
     # Get sparse expression data (returns list with 'counts' and 'metadata')
     exp_sc = get_exp_sc(segs_consensus, count_mat, gtf, segs_loh)
@@ -1615,9 +1781,79 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
         )
     })
     
-    log_message(glue('Computing expression posteriors for {n_cells} cells ({ncores} cores) ...'), verbose = verbose)
+    # Determine whether to use Rust backend
+    rust_is_available = tryCatch(rust_available(), error = function(e) FALSE)
+    if (is.null(use_rust)) {
+        use_rust = rust_is_available
+    }
+    
+    if (use_rust && !rust_is_available) {
+        log_message('Rust backend requested but not available, falling back to R', verbose = verbose)
+        use_rust = FALSE
+    }
+    
+    log_message(glue('Computing expression posteriors for {n_cells} cells ({ncores} cores, Rust={use_rust}) ...'), verbose = verbose)
     start_time <- Sys.time()
     
+    # Use Rust bulk computation if available
+    if (use_rust) {
+        # Prepare data structures for Rust
+        rust_data = prepare_rust_data(exp_sc, sc_refs, lambdas_ref, ref_precomputed, cells, metadata_df)
+        
+        # Call Rust bulk function (uses rayon for parallelism, max 2 threads for CRAN)
+        result_matrix = compute_posteriors_bulk(
+            rust_data$counts_i,
+            rust_data$counts_p,
+            rust_data$counts_x,
+            rust_data$lambda_refs,
+            rust_data$cell_ref_idx,
+            rust_data$n_genes,
+            rust_data$n_cells,
+            rust_data$valid_idx_data,
+            rust_data$valid_idx_offsets,
+            rust_data$valid_idx_lengths,
+            rust_data$diploid_mask_data,
+            rust_data$group_gene_idx_data,
+            rust_data$group_offsets,
+            rust_data$group_lengths,
+            rust_data$group_ref_idx,
+            rust_data$group_chrom,
+            rust_data$group_seg,
+            rust_data$group_cnv_state,
+            as.integer(ncores)  # Use requested cores; CRAN check limits via NOT_CRAN env var
+        )
+        
+        # Unpack results
+        results_df = unpack_rust_results(result_matrix, rust_data, sc_refs)
+        
+        elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+        log_message(glue('Expression posteriors computed in {elapsed} seconds (Rust)'), verbose = verbose)
+        
+        # Continue with post-processing
+        exp_post = results_df %>%
+            mutate(seg = factor(seg, gtools::mixedsort(unique(seg)))) %>%
+            left_join(
+                segs_consensus %>% select(
+                    CHROM, 
+                    seg = seg_cons, 
+                    seg_start,
+                    seg_end,
+                    prior_loh = p_loh, prior_amp = p_amp, prior_del = p_del, prior_bamp = p_bamp, prior_bdel = p_bdel
+                ),
+                by = c('seg', 'CHROM')
+            ) %>%
+            mutate_at(
+                vars(contains('prior')),
+                function(x) {ifelse(x < 0.05, 0, x)}
+            ) %>%
+            compute_posterior() %>%
+            mutate(seg_label = paste0(seg, '(', cnv_state, ')')) %>%
+            mutate(seg_label = factor(seg_label, unique(seg_label)))
+        
+        return(exp_post)
+    }
+    
+    # Fall back to R implementation
     # Split cells into ncores batches for efficient parallelization
     batch_size = ceiling(n_cells / ncores)
     cell_batches = split(cells, ceiling(seq_along(cells) / batch_size))
@@ -1785,7 +2021,6 @@ get_exp_post = function(segs_consensus, count_mat, gtf, lambdas_ref, sc_refs = N
     
     exp_post = results[!bad] %>%
         rbindlist() %>%
-        as_tibble() %>%
         mutate(seg = factor(seg, mixedsort(unique(seg)))) %>%
         left_join(
             segs_consensus %>% select(
@@ -2317,7 +2552,6 @@ expand_states = function(sc_post, segs_consensus) {
             sc_post %>% filter(!seg %in% segs_multi$seg) %>% mutate(n_states = 1),
             sc_post_multi
         ), use.names = TRUE, fill = TRUE) %>%
-            as_tibble() %>%
             arrange(cell, CHROM, seg) %>%
             mutate(seg_label = paste0(seg, '(', cnv_state, ')')) %>%
             mutate(seg_label = factor(seg_label, unique(seg_label)))
