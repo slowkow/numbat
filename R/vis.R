@@ -946,20 +946,24 @@ plot_consensus = function(segs) {
 #' @export
 plot_exp_roll = function(gexp_roll_wide, hc, k, gtf, lim = 0.8, n_sample = 300, reverse = TRUE, plot_tree = TRUE) {
 
-    gexp_norm_long = gexp_roll_wide %>%
+    # Build tree first to get cell ordering (fast operation)
+    p_tree = ggtree::ggtree(hc, size = 0.2)
+    cell_order = as.data.frame(p_tree$data) %>% filter(isTip) %>% arrange(y) %>% pull(label)
+    
+    # Get all cells and sample BEFORE melting (major optimization)
+    all_cells = rownames(gexp_roll_wide)
+    cell_sample = sample(all_cells, min(n_sample, length(all_cells)), replace = FALSE)
+    
+    # Subset matrix to sampled cells only, then melt
+    # This reduces data from n_cells * n_genes to n_sample * n_genes
+    gexp_subset = gexp_roll_wide[cell_sample, , drop = FALSE]
+    
+    gexp_norm_long = gexp_subset %>%
         data.table::as.data.table(keep.rownames = 'cell') %>%
         data.table::melt(id.var = 'cell', variable.name = 'gene', value.name = 'exp_rollmean') %>%
         left_join(gtf, by = 'gene') %>%
         arrange(CHROM, gene_start) %>%
         mutate(gene_index = as.integer(factor(gene, unique(gene))))
-
-    cells = unique(gexp_norm_long$cell)
-
-    cell_sample = sample(cells, min(n_sample, length(cells)), replace = FALSE)
-
-    p_tree = ggtree::ggtree(hc, size = 0.2)
-
-    cell_order = as.data.frame(p_tree$data) %>% filter(isTip) %>% arrange(y) %>% pull(label)
 
     chrom_labeller <- function(chr){
         chr[chr %in% c(18, 21)] = ''
@@ -967,7 +971,6 @@ plot_exp_roll = function(gexp_roll_wide, hc, k, gtf, lim = 0.8, n_sample = 300, 
     }
 
     p_heatmap = gexp_norm_long %>%
-        filter(cell %in% cell_sample) %>%
         mutate(cell = factor(cell, cell_order)) %>%
         mutate(cluster = cutree(hc, k = k)[as.character(cell)]) %>%
         arrange(cell) %>%
@@ -975,7 +978,6 @@ plot_exp_roll = function(gexp_roll_wide, hc, k, gtf, lim = 0.8, n_sample = 300, 
         mutate(cell_index = as.integer(cell)) %>%
         ggplot() +
         geom_raster(aes(x = gene_index, y = cell, fill = exp_rollmean)) +
-        # geom_rect(aes(xmin = gene_start, xmax = gene_end, ymin = cell_index - 0.5, ymax = cell_index + 0.5, fill = exp_rollmean)) +
         scale_fill_gradient2(low = 'blue', high = 'red', mid = 'white', midpoint = 0, limits = c(-lim,lim), oob = scales::squish) +
         theme_void() +
         scale_x_discrete(expand = expansion(0)) +
@@ -986,8 +988,6 @@ plot_exp_roll = function(gexp_roll_wide, hc, k, gtf, lim = 0.8, n_sample = 300, 
             panel.spacing = unit(0, 'mm'),
             panel.border = element_rect(size = 0.5, color = 'wheat4', fill = NA),
             strip.text.y = element_blank(),
-            # axis.title.y = element_text(angle = 90),
-            # axis.title.x = element_text()
         ) +
         facet_grid(cluster~CHROM, scales = 'free', space = 'free', labeller = labeller(CHROM = chrom_labeller)) +
         guides(fill = guide_colorbar(title = 'Expression\nmagnitude')) +

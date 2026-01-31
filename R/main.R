@@ -275,6 +275,7 @@ Parameters:
         log_message(glue('Initial clustering: {init_k} groups'), verbose = verbose)
 
         if (plot) {
+            start_time <- Sys.time()
             log_message(glue('Generating {out_dir}/exp_roll_clust.png ...'), verbose = verbose)
             p = plot_exp_roll(
                 gexp_roll_wide = clust$gexp_roll_wide,
@@ -285,7 +286,8 @@ Parameters:
             )
         
             ggsave(glue('{out_dir}/exp_roll_clust.png'), p, width = 8, height = 4, dpi = 200)
-
+            elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+            log_message(glue('Initial expression plot saved in {elapsed}s'), verbose = verbose)
         }
 
     }
@@ -476,17 +478,24 @@ Parameters:
             sc_refs = sc_refs,
             ncores = ncores)
 
+        start_time <- Sys.time()
         haplotype_post = get_haplotype_post(
             bulk_subtrees,
             segs_consensus %>% mutate(cnv_state = ifelse(cnv_state == 'neu', cnv_state, cnv_state_post))
         )
+        elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+        log_message(glue('Haplotype posteriors computed in {elapsed}s'), verbose = verbose)
 
+        start_time <- Sys.time()
         allele_post = get_allele_post(
             df_allele, 
             haplotype_post, 
             segs_consensus %>% mutate(cnv_state = ifelse(cnv_state == 'neu', cnv_state, cnv_state_post))
         )
+        elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+        log_message(glue('Allele posteriors computed in {elapsed}s'), verbose = verbose)
 
+        start_time <- Sys.time()
         joint_post = get_joint_post(
             exp_post,
             allele_post,
@@ -498,17 +507,25 @@ Parameters:
                 avg_entropy = mean(binary_entropy(p_cnv), na.rm = TRUE)
             ) %>%
             ungroup()
+        elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+        log_message(glue('Joint posteriors computed in {elapsed}s'), verbose = verbose)
 
         if (multi_allelic) {
+            start_time <- Sys.time()
             log_message('Expanding allelic states..', verbose = verbose)
             exp_post = expand_states(exp_post, segs_consensus)
             allele_post = expand_states(allele_post, segs_consensus)
             joint_post = expand_states(joint_post, segs_consensus)
+            elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+            log_message(glue('Allelic states expanded in {elapsed}s'), verbose = verbose)
         }
 
+        start_time <- Sys.time()
         fwrite(exp_post, glue('{out_dir}/exp_post_{i}.tsv'), sep = '\t')
         fwrite(allele_post, glue('{out_dir}/allele_post_{i}.tsv'), sep = '\t')
         fwrite(joint_post, glue('{out_dir}/joint_post_{i}.tsv'), sep = '\t')
+        elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+        log_message(glue('Posteriors written to disk in {elapsed}s'), verbose = verbose)
 
         ######## Build phylogeny ########
         log_message('Building phylogeny ..', verbose = verbose)
@@ -602,20 +619,26 @@ Parameters:
         treeML = tree_list[[length(tree_list)]]
         saveRDS(treeML, glue('{out_dir}/treeML_{i}.rds'))
 
+        start_time <- Sys.time()
         gtree = get_gtree(treeML, P, n_cut = n_cut, max_cost = max_cost)
         saveRDS(gtree, glue('{out_dir}/tree_final_{i}.rds'))
         G_m = get_mut_graph(gtree) %>% label_genotype()
         saveRDS(G_m, glue('{out_dir}/mut_graph_{i}.rds'))
+        elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+        log_message(glue('Tree structure built in {elapsed}s'), verbose = verbose)
 
+        start_time <- Sys.time()
         clone_post = get_clone_post(gtree, exp_post, allele_post)
         fwrite(clone_post, glue('{out_dir}/clone_post_{i}.tsv'), sep = '\t')
+        elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+        log_message(glue('Clone posteriors computed in {elapsed}s'), verbose = verbose)
 
         n_normal_cells = clone_post %>% filter(p_cnv < 0.5) %>% nrow()
 
         log_message(glue('Found {n_normal_cells} normal cells..'), verbose = verbose)
 
         if (plot) {
-
+            start_time <- Sys.time()
             panel = plot_phylo_heatmap(
                 gtree,
                 joint_post,
@@ -628,10 +651,12 @@ Parameters:
             )
         
             ggsave(glue('{out_dir}/panel_{i}.png'), panel, width = 7.5, height = 3.75, dpi = 250)
-
+            elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+            log_message(glue('Phylo heatmap saved in {elapsed}s'), verbose = verbose)
         }
 
         # form cell groupings using the obtained phylogeny
+        start_time <- Sys.time()
         clone_to_node = setNames(V(G_m)$id, V(G_m)$clone)
 
         subtrees = lapply(1:vcount(G_m), function(c) {
@@ -651,6 +676,8 @@ Parameters:
             purrr::map(function(c){list(sample = unique(c$clone_opt), members = unique(c$GT_opt), cells = c$cell, size = length(c$cell))})
 
         saveRDS(clones, glue('{out_dir}/clones_{i}.rds'))
+        elapsed <- round(as.numeric(difftime(Sys.time(), start_time, units = "secs")), 1)
+        log_message(glue('Cell groupings computed in {elapsed}s'), verbose = verbose)
 
         #### check convergence ####
         if (check_convergence) {
