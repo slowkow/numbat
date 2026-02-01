@@ -2247,8 +2247,8 @@ get_haplotype_post = function(bulks, segs_consensus, naive = FALSE) {
     
     # add sample column if only one sample
     if ((!'sample' %in% colnames(bulks)) | (!'sample' %in% colnames(segs_consensus))) {
-        bulks['sample'] = '0'
-        segs_consensus['sample'] = '0'
+        bulks$sample = '0'
+        segs_consensus$sample = '0'
     }
 
     # nothing to test
