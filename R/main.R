@@ -1183,9 +1183,10 @@ get_clone_post = function(gtree, exp_post, allele_post) {
         filter(compartment == 'tumor') %>%
         pull(clone)
 
-    clone_post['p_cnv'] = clone_post[paste0('p_', tumor_clones)] %>% rowSums
-    clone_post['p_cnv_x'] = clone_post[paste0('p_x_', tumor_clones)] %>% rowSums
-    clone_post['p_cnv_y'] = clone_post[paste0('p_y_', tumor_clones)] %>% rowSums
+    # Use data.table syntax for column selection (with=FALSE needed for variable column names)
+    clone_post[, p_cnv := rowSums(.SD, na.rm = TRUE), .SDcols = paste0('p_', tumor_clones)]
+    clone_post[, p_cnv_x := rowSums(.SD, na.rm = TRUE), .SDcols = paste0('p_x_', tumor_clones)]
+    clone_post[, p_cnv_y := rowSums(.SD, na.rm = TRUE), .SDcols = paste0('p_y_', tumor_clones)]
 
     clone_post = clone_post %>% mutate(compartment_opt = ifelse(p_cnv > 0.5, 'tumor', 'normal'))
     
