@@ -72,18 +72,23 @@ mark_tumor_lineage = function(gtree) {
 #' @param P matrix Genotype probability matrix
 #' @return list Mutation 
 #' @keywords internal
-get_tree_post = function(tree, P) {
+get_tree_post = function(tree, P, verbose = TRUE) {
     
     sites = colnames(P)
     n = nrow(P)
+    
+    t0 <- Sys.time()
     tree_stats = score_tree(tree, P, get_l_matrix = TRUE)
+    if (verbose) log_info(glue('    score_tree: {round(difftime(Sys.time(), t0, units="secs"), 1)}s'))
 
     l_matrix = as.data.frame(tree_stats$l_matrix)
 
     colnames(l_matrix) = sites
     rownames(l_matrix) = c(tree$tip.label, paste0('Node', 1:tree$Nnode))
 
+    t0 <- Sys.time()
     gtree = annotate_tree(tree, P)
+    if (verbose) log_info(glue('    annotate_tree: {round(difftime(Sys.time(), t0, units="secs"), 1)}s'))
 
     return(list('gtree' = gtree, 'l_matrix' = l_matrix))
 }
@@ -98,22 +103,37 @@ get_tree_post = function(tree, P) {
 #' @param n_cut integer Number of cuts on the phylogeny to define subclones
 #' @return tbl_graph Phylogeny annotated with branch lengths and mutation events
 #' @export
-get_gtree = function(tree, P, n_cut = 0, max_cost = 0) {
+get_gtree = function(tree, P, n_cut = 0, max_cost = 0, verbose = TRUE) {
     
     # calculate L matrix and create tidygraph object
+    t0 <- Sys.time()
     tree_post = get_tree_post(tree, P)
+    if (verbose) log_info(glue('  get_tree_post: {round(difftime(Sys.time(), t0, units="secs"), 1)}s'))
 
     # simplify mutational history
-    G_m = get_mut_graph(tree_post$gtree)  %>% 
-        simplify_history(tree_post$l_matrix, max_cost = max_cost, n_cut = n_cut) %>% 
-        label_genotype()
+    t0 <- Sys.time()
+    G_m = get_mut_graph(tree_post$gtree)
+    if (verbose) log_info(glue('  get_mut_graph: {round(difftime(Sys.time(), t0, units="secs"), 1)}s'))
+    
+    t0 <- Sys.time()
+    G_m = G_m %>% simplify_history(tree_post$l_matrix, max_cost = max_cost, n_cut = n_cut)
+    if (verbose) log_info(glue('  simplify_history: {round(difftime(Sys.time(), t0, units="secs"), 1)}s'))
+    
+    t0 <- Sys.time()
+    G_m = G_m %>% label_genotype()
+    if (verbose) log_info(glue('  label_genotype: {round(difftime(Sys.time(), t0, units="secs"), 1)}s'))
 
     mut_nodes = G_m %>% igraph::as_data_frame('vertices') %>% 
         select(name = node, site = label, clone = clone, GT = GT)
 
     # update tree
+    t0 <- Sys.time()
     gtree = mut_to_tree(tree_post$gtree, mut_nodes)
+    if (verbose) log_info(glue('  mut_to_tree: {round(difftime(Sys.time(), t0, units="secs"), 1)}s'))
+    
+    t0 <- Sys.time()
     gtree = mark_tumor_lineage(gtree)
+    if (verbose) log_info(glue('  mark_tumor_lineage: {round(difftime(Sys.time(), t0, units="secs"), 1)}s'))
     
     return(gtree)
     
